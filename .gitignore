@@ -22,3 +22,5 @@ build/
 # Sistema
 .DS_Store
 /tmp
+
+docs/auditoria
