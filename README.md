@@ -154,6 +154,44 @@ O compose de produção difere do de desenvolvimento: imagem sem *bind mount* (c
 
 > **Dica para Testes:** Para verificar o status `425 Too Early` (job ainda processando), envie um payload com muitos grupos/salas e `time_limit_seconds` alto (ex: 300), e imediatamente consulte `GET /api/v1/jobs/{job_id}/result`.
 
+### Variáveis de Ambiente
+
+Todas as variáveis lidas pelo código e pelos arquivos de composição:
+
+| Variável | Lida por | Padrão no código | Padrão em `.env.example` |
+|---|---|---|---|
+| `REDIS_URL` | `app/api/dependencies.py`, `app/worker/tasks.py`, `app/worker/sweeper.py` | `redis://localhost:6379/0` | `redis://redis:6379` |
+| `SWEEP_INTERVAL_SECONDS` | `app/worker/sweeper.py` | `30` | `30` (via compose) |
+| `CP_SAT_NUM_SEARCH_WORKERS` | `app/solver/engine.py` | `4` | `4` |
+| `CP_SAT_MAX_MEMORY_MB` | `app/solver/engine.py` | ausente (sem teto) | `3500` |
+| `API_HOST_PORT` | `docker-compose.prod.yml` | — | `8015` |
+| `WORKER_MEM_LIMIT` | `docker-compose.prod.yml` | — | `4g` |
+| `WORKER_MEMSWAP_LIMIT` | `docker-compose.prod.yml` | — | `4g` |
+
+O código assume `redis://localhost:6379/0` quando `REDIS_URL` está ausente,
+enquanto o `.env.example` fornece `redis://redis:6379` (nome do serviço no
+compose). Detalhes e valores de referência em `docs/INFRA_AND_WORKER.md`.
+
+### Implantação e Reversão Manual
+
+A implantação em produção é manual: no servidor, atualize o código versionado e
+reconstrua os containers a partir do compose produtivo.
+
+```bash
+git checkout <tag-ou-commit>
+cp .env.example .env            # na primeira implantação
+docker compose -f docker-compose.prod.yml up -d --build
+```
+
+A reversão é manual, por controle de versão: retorne ao commit/tag anterior e
+reconstrua os containers. O volume `redis_data` é preservado e não há migração
+de banco (serviço stateless).
+
+```bash
+git checkout <commit-ou-tag-anterior>
+docker compose -f docker-compose.prod.yml up -d --build
+```
+
 ### Ambiente de Desenvolvimento Local (Poetry)
 
 Se preferir rodar fora do Docker para debugar:

@@ -10,18 +10,51 @@ auditado.
 
 ## 1. Stack Tecnológica
 
-- **Imagem Base (Obrigatória):** `python:3.14-slim-trixie`, em **estágio único**
-  de build (`Dockerfile`).
+- **Imagem Base (Obrigatória):** `python:3.14-slim-trixie` — Debian Trixie —
+  em **estágio único** de build (`Dockerfile`), sem multi-stage.
   - *Nota Crítica:* Não utilizar Alpine Linux, pois a compilação de binários C++
     embarcados no OR-Tools via Alpine gera quebras e lentidão no build.
+  - **Usuário de execução:** o `Dockerfile` não declara `USER`; o container roda
+    com o usuário padrão do root, ou seja, **sem usuário restrito** (ver `DTC-013`
+    e a Seção 11).
 - **Gerenciador de Ambientes e Dependências:** `poetry` (`pyproject.toml`).
 - **Framework de API:** `fastapi` e `uvicorn`, com validação `pydantic` v2.
   A imagem sobe dois processos Uvicorn (`--workers 2`).
 - **Fila e Background Jobs:** `rq` (Redis Queue), executado por um **trabalhador
   serial em instância única** (`docker-compose.prod.yml`, serviço `worker`,
-  `command: ["rq", "worker"]`, `container_name: alocacao-worker`).
+  `command: ["rq", "worker"]`).
 - **Engine Matemática:** Google OR-Tools CP-SAT, resolvido em passo único por
   `app/solver/engine.py:run_solver`.
+- **Nomes fixos de containers (`docker-compose.prod.yml`):** `alocacao-redis`
+  (serviço `redis`), `alocacao-api` (serviço `api`), `alocacao-worker` (serviço
+  `worker`, serial) e `alocacao-sweeper` (serviço `sweeper`, processo varredor).
+  Os quatro serviços usam `restart: unless-stopped`; somente o `api` publica
+  porta no host.
+
+### 1.1 Inventário de Variáveis de Ambiente
+
+Todas as variáveis efetivamente lidas pelo código Python e pelos arquivos de
+composição, com os valores padrão reais:
+
+| Variável | Lida em | Padrão no código | Padrão no compose / `.env.example` |
+|---|---|---|---|
+| `REDIS_URL` | `app/api/dependencies.py:6`, `app/worker/tasks.py:31`, `app/worker/sweeper.py:29` | `redis://localhost:6379/0` | `.env.example`: `redis://redis:6379` (nome do serviço no compose) |
+| `SWEEP_INTERVAL_SECONDS` | `app/worker/sweeper.py:30` | `30` (segundos) | `docker-compose.prod.yml:64` (`${SWEEP_INTERVAL_SECONDS:-30}`) |
+| `CP_SAT_NUM_SEARCH_WORKERS` | `app/solver/engine.py:141` | `4` | `docker-compose.prod.yml:48` e `.env.example`: `4` |
+| `CP_SAT_MAX_MEMORY_MB` | `app/solver/engine.py:146` | ausente (sem teto quando não definido) | `docker-compose.prod.yml:49` e `.env.example`: `3500` |
+| `API_HOST_PORT` | Somente `docker-compose.prod.yml:21` (não lida pelo Python) | — | `docker-compose.prod.yml:21` (`${API_HOST_PORT:-8015}`) e `.env.example`: `8015` |
+| `WORKER_MEM_LIMIT` | Somente `docker-compose.prod.yml:45` (não lida pelo Python) | — | `docker-compose.prod.yml:45` e `.env.example`: `4g` |
+| `WORKER_MEMSWAP_LIMIT` | Somente `docker-compose.prod.yml:46` (não lida pelo Python) | — | `docker-compose.prod.yml:46` e `.env.example`: `4g` |
+
+- **Diferença de `REDIS_URL`:** o código assume `redis://localhost:6379/0`
+  quando a variável não está definida, enquanto `.env.example` fornece
+  `redis://redis:6379` para o ambiente de containers. Em containers o valor do
+  `.env` é obrigatório, pois `localhost` apontaria para o próprio container.
+- **`SWEEP_INTERVAL_SECONDS`:** controla apenas o intervalo do processo
+  varredor (`python -m app.worker.sweeper`) e não é lida pela API nem pelo
+  trabalhador RQ.
+- **Não há variável para `job_timeout`:** ele é calculado em código
+  (`time_limit_seconds + 180`, Seção 7).
 
 ## 2. Mapa Canônico das Chaves na Memória Compartilhada
 
@@ -145,7 +178,7 @@ retentativas:
   entre jobs.
 - **Envelope de memória:** container do worker limitado a **4 GB**
   (`WORKER_MEM_LIMIT=4g` / `memswap_limit`), teto de **3500 MB** para o CP-SAT
-  (`CP_SAT_MAX_MEMORY_MB`) e **4** fluxos paralelos de busca
+  (`CP_SAT_MAX_MEMORY_MB`) e **4 fluxos paralelos** de busca
   (`CP_SAT_NUM_SEARCH_WORKERS`). O teto de 3500 MB deve permanecer menor que o
   limite de 4 GB para que o CP-SAT encerre de forma controlada (retornando
   `FEASIBLE`) antes do OOM killer matar o container.
@@ -224,10 +257,136 @@ docker logs alocacao-worker --tail 200
   das portas.
 - **Egress:** a saída dos containers deve ser restrita ao servidor da aplicação
   principal; sem isso, o destino arbitrário de webhook vira vetor SSRF.
-- **Sem senha no Redis:** aceitável apenas sob isolamento de rede (`RRS-001`).
+- **Sem senha no Redis:** a instância `redis:7-alpine` não define `requirepass`;
+  a memória compartilhada roda **sem senha/sem autenticação**, aceitável apenas
+  sob isolamento de rede de containers (`RRS-001`).
+- **Sem usuário restrito:** os containers da API, do worker e do varredor são
+  construídos a partir do mesmo `Dockerfile`, que **não declara `USER`** e
+  portanto executam como **root** — a mitigação é o isolamento da rede, não o
+  privilégio reduzido (ver `DTC-013`).
+- **Publicação de porta sem TLS nativo:** o compose de produção publica
+  `${API_HOST_PORT:-8015}:8000` no host (Seção 1.1) e o Uvicorn serve HTTP puro,
+  **sem TLS nativo**. Essa exposição só é aceitável sob a diretriz de rede
+  interna privada (`INV-004`, `DOS-018`), com firewall/bloqueio de borda.
 - **Idioma:** todas as mensagens — HTTP, webhooks, logs e erros — são emitidas
   exclusivamente em língua portuguesa.
 - **Risco residual:** ausência de autenticação/allowlist (`RRS-001`) e entrega
   única com escrita terminal sem trava atômica (`RRS-002`) são riscos
   formalmente aceitos sob a operação em rede privada e a rota de resgate de 24
   horas.
+
+## 12. Dependências Fixadas e Baseline Executável
+
+### 12.1 Pacotes diretos travados para Python 3.14
+
+Versões exatas conforme `poetry.lock` (manifesto `pyproject.toml` exige
+`>=3.14,<3.15`):
+
+| Grupo | Pacote | Versão travada |
+|---|---|---|
+| main | `fastapi` | `0.136.1` |
+| main | `uvicorn` | `0.46.0` |
+| main | `redis` | `7.4.0` |
+| main | `rq` | `2.8.0` |
+| main | `ortools` | `9.15.6755` |
+| main | `pydantic` | `2.13.3` |
+| main | `httpx` | `0.28.1` |
+| main | `optuna` | `4.9.0` |
+| dev | `pytest` | `9.0.3` |
+| dev | `ruff` | `0.15.12` |
+| dev | `fakeredis` | `2.35.1` |
+| dev | `respx` | `0.23.1` |
+
+- **`optuna` no grupo principal (uso offline):** `optuna` está declarada em
+  `[project].dependencies` (main), portanto entra na imagem por
+  `poetry install --only main` (`Dockerfile:13`). Seu único consumidor é o
+  script offline `scripts/optuna_calibrate.py`, que é **excluído da imagem de
+  produção** por `.dockerignore`. A calibração de pesos não roda no container,
+  não passa por Redis, fila ou webhook, e o `optuna` permanece em main apenas
+  para viabilizar esse utilitário fora da imagem (ver `DTC-012`).
+
+### 12.2 Alertas transitivos conhecidos
+
+Varredura SCA de referência (`docs/auditoria/_sast/relatorio-pre-scan-sast.md`)
+registrou advisories em pacotes **transitivos** (nenhum direto):
+
+| Pacote transitivo | Versão travada | Advisory de referência |
+|---|---|---|
+| `starlette` (via `fastapi`) | `1.0.0` | `CVE-2026-48710`, `CVE-2026-48817`, `CVE-2026-48818`, `CVE-2026-54282`, `CVE-2026-54283` |
+| `certifi` (via `httpx`/`httpcore`) | `2026.4.22` | `CVE-2026-144304` |
+| `idna` (via `httpx`) | `3.13` | `CVE-2026-45409` |
+| `anyio` (via `starlette`) | `4.13.0` | `CVE-2026-63374`, `CVE-2026-64847` |
+| `mako` (via `optuna`→`alembic`) | `1.3.12` | `CVE-2026-102991` |
+
+- **Aceite formal:** o ciclo documental não altera manifestos (`INV-002`),
+  portanto o estado atual dessas transitivas é risco residual **formalmente
+  aceito** em `RRS-004`, a ser tratado em ciclo de atualização de dependências.
+  O pipeline atual **não executa gate de CVE/SCA** (Seção 12.3).
+
+### 12.3 Baseline executável e lacunas de cobertura
+
+- **Suíte verde:** `poetry run pytest` → **99 testes aprovados** (exit code 0),
+  com simuladores em memória — `fakeredis` substitui o Redis e `respx` intercepta
+  as chamadas HTTP externas; nenhum serviço real é exigido. O motor matemático
+  real (OR-Tools CP-SAT) é exercitado pela suíte; o trabalhador é executado de
+  forma síncrona nos testes.
+- **Lint:** `poetry run ruff check .` limpo (exit code 0).
+- **Formatação (estado real):** `poetry run ruff format --check .` **não passa**
+  — `app/worker/sweeper.py` seria reformatado (1 arquivo). A formatação **não é
+  gate de CI** (`ci.yml` roda apenas `ruff check` e `pytest`); o baseline verde
+  é lint + testes.
+- **Pipeline (`ci.yml`):** job `quality-and-tests` executa `pip install poetry`,
+  `poetry install --no-root`, `poetry run ruff check .` e `poetry run pytest`;
+  job `docker-build` apenas constrói a imagem (sem push).
+- **Três lacunas de cobertura de testes automatizados (`DTC-002`):**
+  1. **Processo varredor de órfãos** (`python -m app.worker.sweeper`) — sem teste
+     automatizado do ciclo real de varredura.
+  2. **Sinal de vida / heartbeat** (`job_alive`, `_start_heartbeat`) — sem teste
+     automatizado da renovação e expiração.
+  3. **Falha não capturada da fila** (`on_job_failure`) — sem teste automatizado
+     do callback de falha do RQ.
+  Essas lacunas são risco residual aceito em `RRS-004`, registrado aqui de forma
+  transparente.
+
+## 13. Implantação e Reversão Manual
+
+O deploy é **manual**, por reconstrução local dos containers no servidor, sem
+orquestrador externo, sem pipeline de publicação e sem migrações (serviço
+stateless; `poetry.lock` é a única fonte de versões).
+
+### 13.1 Implantação
+
+1. No servidor, atualize o código versionado para o commit/tag desejado:
+   ```bash
+   git fetch --tags && git checkout <tag-ou-commit>
+   ```
+2. Garanta o arquivo de variáveis local (`.env`) com `REDIS_URL`, `API_HOST_PORT`
+   e o envelope de memória (Seção 1.1). Na primeira implantação:
+   ```bash
+   cp .env.example .env
+   ```
+3. Reconstrua e suba os containers a partir do compose produtivo, que reconstrói
+   `api`, `worker`, `sweeper` e `redis` a partir do `Dockerfile` de **estágio
+   único**:
+   ```bash
+   docker compose -f docker-compose.prod.yml up -d --build
+   ```
+4. Valide: `docker compose -f docker-compose.prod.yml ps`, os logs dos quatro
+   serviços (Seção 10) e a rota estática `GET /health`. A API fica exposta na
+   porta do host definida por `API_HOST_PORT` (padrão `8015`).
+
+### 13.2 Reversão (manual, por controle de versão)
+
+Não há rollback automático nem azul/verde. A reversão é feita **manualmente**
+retornando o código ao commit/tag anterior e reconstruindo os containers:
+
+```bash
+git checkout <commit-ou-tag-anterior>
+docker compose -f docker-compose.prod.yml up -d --build
+```
+
+- **Volume persistente:** `redis_data` (Seção 8) é preservado entre reconstruções;
+  a reversão não apaga a memória compartilhada. Como as chaves expiram sozinhas
+  (Seção 2), não há script de limpeza a reverter.
+- **Sem migração de dados:** por ser stateless, reverter o código não exige
+  migração de schema nem operação de banco.
