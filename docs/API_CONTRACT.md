@@ -96,31 +96,39 @@ Os campos abaixo são aceitos pelos schemas de entrada e não são consumidos pe
 | `class_ids` | `groups[].class_ids` | Ignorado; lista informativa das turmas originais. |
 | `coddis` | `groups[].coddis` | Ignorado; código de disciplina puramente informativo. |
 
-## 2. Abortar Execução (Soft Stop)
+## 2. Abortar Execução (parada cooperativa em melhor esforço)
 
 *   **Rota:** `POST /api/v1/jobs/{job_id}/stop`
-*   **Ação:** O FastAPI grava a chave `stop_job:{job_id} = true` no Redis (com TTL de 1h). O callback do OR-Tools lê isso, intercepta a execução, aciona `solver.StopSearch()` e o worker devolve a melhor solução parcial calculada até aquele momento via Webhook.
+*   **Ação:** `app/api/routes.py:stop_job` verifica a existência do trabalho com `Job.fetch` e grava a chave `stop_job:{job_id} = true` no Redis com TTL de 1 hora. O sinal é lido pelo callback do OR-Tools (`app/solver/callbacks.py:StopAwareCallback._check_stop`), que aciona `solver.StopSearch()` e faz o worker persistir a melhor solução parcial encontrada até aquele momento.
+*   **Regime de melhor esforço:** o sinal de parada é verificado apenas quando o solucionador encontra uma nova solução intermediária. Se nenhuma nova solução for encontrada após o pedido (por exemplo, busca sem incumbentes novas), a execução pode prosseguir até o tempo-limite ou até a próxima solução; a parada não é imediata nem garantida no instante do `POST`.
+*   **Sem remoção da fila:** a rota não remove o trabalho da fila RQ, não cancela trabalhos ainda aguardando atendimento e não verifica se o trabalho já foi concluído. O sinal apenas influencia o callback do motor. Se o trabalho já terminou ou expirou no RQ, a rota responde `404`.
 *   **Response (200 OK):**
+```json
 {
   "job_id": "uuid-1234-5678",
   "message": "Sinal de parada enviado. O worker enviará a solução parcial via webhook em instantes."
 }
+```
 *   **Response (404 Not Found):**
-    *   Retornado se o `job_id` não existe na fila RQ ou já expirou.
+    *   Retornado quando `Job.fetch` levanta `NoSuchJobError`, ou seja, o `job_id` não existe no RQ ou já expirou.
+*   **Resultado da interrupção:** quando o callback efetivamente interrompe a busca após o pedido, o worker envia e persiste `status: "stopped"` no objeto `SolveResponse` (Seção 4). O consumidor deve tratar esse estado como solução parcial, não como falha.
 
-## 3. Rota de Resgate (Fallback)
+## 3. Rota de Resgate (Fallback polimórfico)
 
 *   **Rota:** `GET /api/v1/jobs/{job_id}/result`
-*   **Ação:** Criada como redundância caso o Webhook falhe devido à rede. O Laravel consulta essa rota. O FastAPI busca a chave `result:{job_id}` no Redis.
-*   **Status Codes:** 
-    *   `200 OK` (Retorna o Payload Final de Resultado).
-    *   `425 Too Early` (Ainda está processando).
-    *   `404 Not Found` (Job não existe ou o resultado expirou após 24h).
+*   **Ação:** criada como redundância caso o Webhook falhe por problema de rede. O Laravel consulta essa rota e `app/api/routes.py:get_result` busca a chave `result:{job_id}` no Redis.
+*   **Retorno polimórfico:** quando a chave existe, a rota responde `200 OK` com o JSON persistido, que pode ser um `SolveResponse` (estados `optimal`, `feasible`, `stopped` ou `infeasible`) ou um `SolveErrorResponse` (estado `error`). O código de sucesso é `200` nos dois casos; o consumidor deve discriminar o tipo pelo campo `status`, e não pelo código HTTP.
+*   **Preservação por 24 horas:** todo resultado, de sucesso ou de erro, é gravado por `app/worker/processor.py:_save_result_to_redis` com `SETEX` e TTL de `86400` segundos (24 horas). Após esse prazo, a chave `result:{job_id}` expira e a rota deixa de recuperar o objeto.
+*   **Status Codes:**
+    *   `200 OK` — retorna o payload final de resultado (`SolveResponse`) ou o payload de erro (`SolveErrorResponse`), conforme o campo `status`.
+    *   `425 Too Early` — o trabalho ainda está processando; o cabeçalho `Retry-After: 10` indica o intervalo sugerido de nova consulta.
+    *   `404 Not Found` — o trabalho não existe no RQ ou o resultado expirou após 24 horas.
 
 ## 4. O Webhook de Resultado (Python -> Laravel)
 
-*   **Ação:** Disparado pelo Worker RQ para a `webhook_url` ao terminar o job (seja por atingir o ótimo, por timeout, falha ou stop do usuário).
-*   **Payload de Sucesso:**
+*   **Ação:** disparado pelo Worker RQ para a `webhook_url` ao terminar o job (seja por atingir o ótimo, por tempo-limite, falha ou parada cooperativa).
+*   **Payload de Sucesso (`SolveResponse`):**
+```json
 {
   "job_id": "uuid-1234-5678",
   "status": "optimal", 
@@ -140,18 +148,55 @@ Os campos abaixo são aceitos pelos schemas de entrada e não são consumidos pe
     }
   ]
 }
-*   **Nota sobre `status`:** Os status possíveis são `optimal` (perfeito), `feasible` (achou solução, mas bateu no tempo-limite), `stopped` (usuário abortou e resgatou a parcial), ou `infeasible` (impossível matematicamente).
-*   **Nota sobre semântica de `allocations` vs `suggestions`:**
-    *   Uma turma alocada 100% na mesma sala aparece em `allocations`.
-    *   Uma turma que ficou totalmente sem sala ou foi dividida entre salas
-        (split class) aparece em `unassigned_groups`.
-    *   Quando a turma sofreu divisão, suas alocações parciais vêm em
-        `suggestions` (uma entrada por `(group_id, timeslot_id, suggested_room_id)`).
+```
 
-*   **Payload de Erro (Exception handling):**
+*   **Estados de `SolveResponse`:** o schema `app/api/schemas.py:SolveResponse` admite quatro valores em `status`:
+
+| `status` | Significado | Observação para o consumidor |
+|---|---|---|
+| `optimal` | Solução ótima encontrada dentro do tempo-limite. | Resultado completo para as listas `allocations`, `unassigned_groups` e `suggestions`. |
+| `feasible` | Solução viável encontrada, mas o tempo-limite foi atingido antes de provar a otimalidade. | Mesma semântica de listas do estado `optimal`. |
+| `stopped` | Busca interrompida por pedido de parada cooperativa. | Solução parcial; pode conter grupos não alocados. |
+| `infeasible` | O modelo é matematicamente impossível. | `allocations`, `unassigned_groups` e `suggestions` vêm vazias. |
+
+*   **Semântica de `allocations`, `unassigned_groups` e `suggestions`:** a extração em `app/solver/engine.py:run_solver` e a conversão em `app/worker/processor.py:_build_solve_response` produzem três listas com significados distintos:
+    *   **`allocations` (turma em sala única):** contém apenas as turmas que tiveram **todos** os seus horários atendidos e em **uma única sala**. Cada item é um par `(group_id, room_id)` e representa uma alocação definitiva.
+    *   **`unassigned_groups` (sem sala ou divisão completa):** contém os identificadores das turmas que ficaram **totalmente sem sala**, das turmas com **atendimento parcial** (algum horário sem sala) e das turmas **integralmente atendidas em salas distintas** (divisão completa). Uma turma presente nessa lista não deve ser reservada automaticamente pelo cliente.
+    *   **`suggestions` (divisão completa para validação humana):** emitidas exclusivamente para as turmas com divisão completa, uma entrada por `(group_id, timeslot_id, suggested_room_id)`. Essas sugestões indicam como a turma poderia ser distribuída entre salas, mas **exigem validação humana no cliente antes da reserva**. A presença de uma sugestão não constitui alocação definitiva, e turmas com atendimento apenas parcial não recebem sugestões.
+*   **Independência da entrega:** o resultado é persistido no Redis antes do envio do Webhook. Falhas de rede ou HTTP na notificação não invalidam o resultado; o Laravel pode recuperá-lo pela rota de resgate (Seção 3) durante 24 horas.
+
+### 4.1 Webhook de Progresso (Python -> Laravel)
+
+*   **Ação:** o callback `app/solver/callbacks.py:StopAwareCallback` grava o progresso em `progress:job_{job_id}` (TTL de 1 hora) e, quando `progress_webhook_url` está definido, dispara uma notificação HTTP para essa URL.
+*   **Payload:**
+```json
+{
+  "job_id": "uuid-1234-5678",
+  "progress": 42.5,
+  "message": "Otimizando distribuição (... Soluções encontradas: 3)..."
+}
+```
+*   **Faixa de progresso:** cada notificação é calculada como `15 + (tempo_decorrido / time_limit_seconds) * 70`, limitada ao intervalo de **15% a 85%**. O valor é arredondado para duas casas decimais.
+*   **Tentativa única:** cada notificação é enviada em uma única tentativa (`httpx.post` com timeout de 3 segundos), sem retentativas. O envio ocorre em thread daemon e falhas de rede são ignoradas, sem afetar a otimização.
+*   **Frequência:** a primeira solução sempre reporta; depois disso, o callback aplica limiar mínimo de 1 segundo e também reporta a cada 10 soluções encontradas.
+*   **Marco de 100%:** ao final da otimização, `app/worker/tasks.py:process_job` grava `progress:job_{job_id}` com `progress: 100.0` diretamente na memória compartilhada (Redis, TTL de 1 hora). Esse marco **não** é enviado como um novo Webhook de progresso.
+
+### 4.2 Webhook de Erro e contrato `SolveErrorResponse`
+
+*   **Payload de Erro (`SolveErrorResponse`):**
+```json
 {
   "job_id": "uuid-1234-5678",
   "status": "error",
-  "message": "Mensagem da Exception capturada no Python",
+  "message": "Mensagem da exceção capturada no Python",
   "trace": "Stack trace..."
 }
+```
+*   **Contrato:** `app/api/schemas.py:SolveErrorResponse` é composto por `job_id` (identificador do trabalho), `status` fixo em `"error"`, `message` (mensagem textual) e `trace` (pilha de execução). O mesmo objeto é persistido em `result:{job_id}` e devolvido pela rota de resgate com HTTP `200`, sendo distinguido do `SolveResponse` pelo campo `status`.
+*   **Três emissores reais de erro assíncrono:**
+    1.  **Captura geral no trabalhador:** `app/worker/tasks.py:process_job` envolve todo o processamento em `try/except`; qualquer exceção Python é convertida em `SolveErrorResponse` com `traceback.format_exc()`, persistida no Redis e enviada ao `webhook_url`.
+    2.  **Rotina de falha da fila:** `app/worker/tasks.py:on_job_failure`, registrada como `on_failure` no enfileiramento de `app/api/routes.py:solve`, cobre exceções não capturadas que escapam do entrypoint. É idempotente: se já existe `result:{job_id}`, não sobrescreve o resultado. Usa a representação textual da exceção (`exc_string`) em `message` e `trace`.
+    3.  **Varredor de trabalhos órfãos:** `app/worker/sweeper.py:_handle_orphan` cobre mortes abruptas do work-horse (SIGKILL/OOM), nas quais nenhum código Python do trabalho chega a executar. O sweeper detecta a ausência do sinal de vida, persiste o `SolveErrorResponse` e notifica o `webhook_url` quando disponível.
+*   **Sinal de vida e varredura de órfãos:** durante o processamento, `process_job` mantém `job_alive:{job_id}` renovada a cada 15 segundos com TTL de 30 segundos e registra `job_meta:{job_id}` com TTL de 86400 segundos (24 horas) contendo as URLs de Webhook. Se o processo morrer abruptamente, a thread de heartbeat morre junto, `job_alive` expira e o sweeper (`_sweep_once`, ciclo a cada 30 segundos por padrão) identifica o job sem resultado, emite o erro e remove a chave `job_meta`.
+*   **Tempo esgotado sem solução (`UNKNOWN`):** o CP-SAT retorna `UNKNOWN` quando o tempo-limite expira antes de existir qualquer solução viável. `app/solver/engine.py:run_solver` mapeia apenas `OPTIMAL`, `FEASIBLE` e `INFEASIBLE`; qualquer outro estado, incluindo `UNKNOWN`, é convertido em `SolverException`. A captura geral de `process_job` transforma essa exceção em `SolveErrorResponse` com `status: "error"`. Quando já existe solução viável ao esgotar o tempo, o resultado é `feasible`, não erro.
+*   **Recomendação ao consumidor:** o campo `trace` contém detalhes técnicos internos. Recomenda-se **não exibir** a pilha técnica diretamente ao operador final; o Laravel deve registrá-la para diagnóstico e apresentar uma mensagem amigável na interface.
