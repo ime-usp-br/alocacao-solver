@@ -21,7 +21,7 @@ Este projeto resolve o **University Course Timetabling Problem (UCTP)** utilizan
 ## ✨ Principais Funcionalidades
 
 1. **Otimização de Alta Performance:** Modelagem em linha do tempo contínua 1D utilizando `AddNoOverlap` nativo em C++, eliminando o gargalo de memória de matrizes de conflito $O(N^2)$.
-2. **Two-Pass Solver (Sugestão de Quebras):** O motor roda um primeiro passe estrito (1 turma = 1 sala). Para as turmas que sobrarem, roda um segundo passe relaxado para sugerir *quebras de horários* nos buracos das salas, ajudando a comissão em semestres superlotados.
+2. **Motor Unificado de Passo Único:** O motor resolve a alocação inteira em **passo único** sobre a variável tridimensional `Y[grupo, horário, sala]`, o que permite que uma mesma turma use salas distintas em horários diferentes (*split class*) sem um segundo passe relaxado. Turmas integralmente atendidas em salas diferentes permanecem em `unassigned_groups` com `suggestions` por horário, para validação humana no Laravel.
 3. **Morte Graciosa (Soft Stop):** A otimização pode ser abortada pelo usuário a qualquer momento. O solver é interrompido de forma limpa e devolve a melhor alocação encontrada até aquele segundo.
 4. **Resiliência de Rede:** Resultados são enviados proativamente via Webhook, mas também ficam salvos no Redis local (com TTL de 24h) garantindo uma rota de resgate (`Fallback`) caso o servidor do Laravel sofra instabilidade.
 5. **Sweeper de Jobs Órfãos:** Um processo independente (`sweeper`) detecta jobs cujo *work-horse* morreu abruptamente (SIGKILL/OOM kill) via *heartbeat* no Redis e notifica o Laravel com um webhook de erro, evitando jobs presos eternamente no estado "processando".
@@ -57,21 +57,23 @@ O fluxo de comunicação com o sistema principal (Laravel) é totalmente assínc
 
 ## 📂 Estrutura do Projeto
 
-A arquitetura do código segue os princípios de separação de responsabilidades (Clean Architecture):
+A arquitetura do código segue os princípios de separação de responsabilidades (Clean Architecture) e é composta por **quatro pacotes reais**:
 
 ```text
 alocacao-solver/
 ├── app/
-│   ├── api/                 # Endpoints FastAPI e Modelos Pydantic
-│   ├── core/                # Configurações globais (CORS, Redis URL)
-│   ├── solver/              # Coração Matemático (Engine OR-Tools, Constraints)
-│   └── worker/              # Configuração do RQ, Tarefas assíncronas e Sweeper de jobs órfãos
+│   ├── api/                 # Interface web: rotas FastAPI, dependências e schemas Pydantic
+│   ├── solver/              # Núcleo matemático: engine CP-SAT, callbacks e utilitários
+│   └── worker/              # Trabalhador de fila RQ: tasks, processor e sweeper de órfãos
+├── scripts/                 # Utilitários offline: calibração de pesos com Optuna
 ├── docs/                    # Documentação detalhada de regras e contratos
 ├── tests/                   # Suíte de testes automatizados (pytest)
 ├── pyproject.toml           # Configuração de dependências (Poetry)
 ├── Dockerfile               # Build do container Python
 └── docker-compose.yml       # Orquestração local (API + Worker + Redis)
 ```
+
+**Acoplamento entre rotas e tarefas:** `app/api/routes.py` importa `process_job` e `on_job_failure` de `app/worker/tasks.py` para enfileirar e registrar o callback de falha; a execução matemática ocorre em `app/solver/engine.py:run_solver`. No sentido inverso, `app/worker/tasks.py`, `app/worker/processor.py` e `app/worker/sweeper.py` importam os contratos de `app/api/schemas.py` (`SolveRequest`, `SolveResponse`, `SolveErrorResponse`). O módulo de esquemas é, portanto, o contrato compartilhado que acopla as duas camadas, sem inverter a direção da dependência matemática. O script `scripts/optuna_calibrate.py` também reutiliza esses esquemas e o motor real, mas apenas em execução offline e fora da imagem de produção.
 
 ---
 
@@ -84,6 +86,14 @@ Para aprofundar no funcionamento interno, consulte a pasta `docs/`:
 - ⚙️[**Infra & Worker:** `docs/INFRA_AND_WORKER.md`](docs/INFRA_AND_WORKER.md) - Regras de resiliência, filas, tratamento de exceções e timeout.
 
 *(Se você utiliza Agentes de IA, leia o arquivo `AGENTS.md` na raiz do repositório).*
+
+---
+
+## 🔐 Fronteira de Confiança, Privacidade e Idioma
+
+- **Sem autenticação nativa:** as rotas não implementam autenticação, autorização por posse de job nem lista interna de destinos de notificação. Por isso o serviço deve operar **exclusivamente em rede interna privada**, protegido por firewall e regras de bloqueio de borda que vedem a exposição pública direta de suas portas. O compose de produção publica `${API_HOST_PORT:-8015}:8000` no host, o que só é aceitável sob essa diretriz de isolamento.
+- **Executor efêmero e sem dados pessoais:** o serviço atua como executor matemático efêmero sobre identificadores institucionais e contagens agregadas de demanda. Ele não trata dados pessoais de pessoas naturais e não realiza guarda de histórico por período letivo; a responsabilidade pela guarda histórica por semestre é do monólito Laravel. Resultados e metadados no Redis expiram automaticamente e não existe rotina de expurgo manual sob demanda.
+- **Idioma fixo:** todas as mensagens emitidas pelo serviço — respostas HTTP, webhooks, logs e erros — são emitidas **exclusivamente em língua portuguesa**.
 
 ---
 
