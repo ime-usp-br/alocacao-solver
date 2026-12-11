@@ -1,26 +1,233 @@
 # Infraestrutura e Regras do Worker
 
-Este microserviço foi projetado para conviver dentro da rede Docker junto com a aplicação Laravel, priorizando resiliência, processamento assíncrono blindado e facilidade de manutenção.
+Este microserviço opera como executor matemático efêmero dentro da rede interna
+privada, ao lado da aplicação Laravel. Esta página descreve o estado real da
+memória compartilhada, do trabalhador de fila, das notificações de retorno, do
+varredor de órfãos e do diagnóstico operacional. Os módulos de produção
+envolvidos são `app/worker/tasks.py`, `app/worker/processor.py` e
+`app/worker/sweeper.py`. Referências de linha abaixo correspondem ao commit
+auditado.
 
 ## 1. Stack Tecnológica
-*   **Imagem Base (Obrigatória):** `python:3.14-slim-trixie`. 
-    *   *Nota Crítica:* Não utilizar Alpine Linux, pois a compilação de binários C++ embarcados no OR-Tools via Alpine gera quebras e lentidão no build.
-*   **Gerenciador de Ambientes e Dependências:** O projeto deve utilizar `poetry`. Arquivo base: `pyproject.toml`.
-*   **Framework de API:** `fastapi` e `uvicorn` (para expor os endpoints REST). Validação via `pydantic` v2.
-*   **Fila e Background Jobs:** `rq` (Redis Queue) para rodar o solver matematicamente pesado fora da thread web principal.
 
-## 2. Acompanhamento de Progresso e Interrupção (Callback)
-Para não criar um "Buraco Negro" na UX do Frontend, o progresso deve ser relatado em tempo real.
-*   **Callback do OR-Tools:** O código deve conter uma classe que herda de `cp_model.CpSolverSolutionCallback`.
-*   Durante a resolução, o callback deve interagir com o Redis:
-    1.  **Monitorar Progresso:** Escrever na chave `progress:job_{job_id}` o status (Ex: `{"progress": 45, "message": "Calculando (12 soluções parciais)..."}`).
-        *   Fórmula de Progresso: Usar a faixa de 15% a 85% para o tempo decorrido vs. timeout (`15 + (elapsed_time / config.time_limit_seconds) * 70`).
-    2.  **Monitorar Stop (Soft Stop):** A cada iteração (ou intervalo de tempo no callback), checar se a chave `stop_job:{job_id}` existe no Redis.
-    3.  Se a chave `stop` for detectada, invocar o método `self.StopSearch()` para paralisar o C++ educadamente e preservar a melhor variável de decisão.
+- **Imagem Base (Obrigatória):** `python:3.14-slim-trixie`, em **estágio único**
+  de build (`Dockerfile`).
+  - *Nota Crítica:* Não utilizar Alpine Linux, pois a compilação de binários C++
+    embarcados no OR-Tools via Alpine gera quebras e lentidão no build.
+- **Gerenciador de Ambientes e Dependências:** `poetry` (`pyproject.toml`).
+- **Framework de API:** `fastapi` e `uvicorn`, com validação `pydantic` v2.
+  A imagem sobe dois processos Uvicorn (`--workers 2`).
+- **Fila e Background Jobs:** `rq` (Redis Queue), executado por um **trabalhador
+  serial em instância única** (`docker-compose.prod.yml`, serviço `worker`,
+  `command: ["rq", "worker"]`, `container_name: alocacao-worker`).
+- **Engine Matemática:** Google OR-Tools CP-SAT, resolvido em passo único por
+  `app/solver/engine.py:run_solver`.
 
-## 3. Worker e Segurança Contra Falhas (Tratamento de Exceções)
-O arquivo que contém a task enfileirada no RQ (ex: `worker.py` ou `tasks.py`) deve seguir um padrão inquebrável de try/except:
-*   Toda a invocação do `engine` de resolução deve estar dentro de um grande `try/except Exception as e:`.
-*   **Em caso de Sucesso:** Formatar o payload e enviar via requisição HTTP POST para o webhook fornecido pelo Laravel (usar a biblioteca `httpx` ou `requests` com timeout de 10 segundos).
-*   **Em caso de Falha Geral/Crash:** Capturar o erro (incluindo o trace de pilha se viável), formatar um JSON com status `error` e também disparar o webhook pro Laravel.
-*   **Sempre salvar no Redis:** Antes de tentar disparar o Webhook, o worker deve gravar o JSON do resultado absoluto na chave Redis `result:{job_id}` com um tempo de expiração (TTL) de 86400 segundos (24 horas). Isso previne a perda total da computação caso a rede do container do Laravel caia momentaneamente.
+## 2. Mapa Canônico das Chaves na Memória Compartilhada
+
+O estado operacional vive exclusivamente no Redis. As cinco chaves usadas pelo
+fluxo de produção são:
+
+| Chave | Produtores | Consumidores | Expiração (TTL) |
+|---|---|---|---|
+| `result:{job_id}` | `app/worker/processor.py:_save_result_to_redis`, chamado por `app/worker/tasks.py:process_job` (sucesso e exceção), por `app/worker/tasks.py:on_job_failure` e por `app/worker/sweeper.py:_handle_orphan` | `app/api/routes.py:get_result` (rota de resgate) e as verificações de idempotência do `on_job_failure` e do varredor | **86400 s** (24 horas) |
+| `job_meta:{job_id}` | `app/worker/tasks.py:_register_job_meta` (início do `process_job`) | `app/worker/sweeper.py:_sweep_once` e `_handle_orphan` | **86400 s**, removido no `finally` do `process_job` |
+| `progress:job_{job_id}` | `app/solver/callbacks.py:StopAwareCallback._report_progress` (faixa parcial) e `app/worker/tasks.py:process_job` (marco de 100% ao final) | Frontend/Laravel via `progress_webhook_url` e leitura direta por clientes internos | **3600 s** |
+| `stop_job:{job_id}` | `app/api/routes.py:stop_job` (rota `POST /api/v1/jobs/{job_id}/stop`) | `app/solver/callbacks.py:StopAwareCallback._check_stop` | **3600 s** |
+| `job_alive:{job_id}` | Thread heartbeat de `app/worker/tasks.py:_start_heartbeat` | `app/worker/sweeper.py:_sweep_once` | **30 s**, renovados a cada **15 s** |
+
+- **Sinal de vida:** `job_alive` usa `SETEX` com 30 s e é renovado a cada 15 s
+  (`app/worker/tasks.py:35-36`). Se o *work-horse* morrer de forma abrupta
+  (SIGKILL/OOM), a thread daemon morre, a chave expira e o varredor conclui que o
+  job está órfão.
+- **Sem expurgo sob demanda:** não existe rotina nem rota de expurgo manual. A
+  única saída de dados é a expiração automática acima; `job_meta` e `job_alive`
+  também são apagados no `finally` do `process_job` (`_cleanup_job_meta`). Logo,
+  a retenção é integralmente por **sem expiração manual e sem política de
+  expurgo sob demanda**.
+- **Metadados:** `job_meta` guarda `webhook_url` e `progress_webhook_url` em
+  JSON, sobrevivendo ao sinal de vida para que o varredor consiga notificar o
+  Laravel após a morte do trabalhador (`app/worker/tasks.py:75-91`).
+- **Redis sem senha:** o serviço (`redis:7-alpine`) não configura `requirepass`;
+  a proteção é a rede privada e o volume persistente `redis_data`. O volume não
+  possui teto de memória explícito (`maxmemory`) no compose de produção.
+
+## 3. Ciclo de Vida do Job (`app/worker/tasks.py:process_job`)
+
+`app/api/routes.py:solve` cria um `job_id` novo (sem deduplicação), enfileira
+`process_job` com `on_failure=on_job_failure` e retorna `202 Accepted`. No
+trabalhador:
+
+1. O payload é validado por `SolveRequest` e convertido pelos helpers de
+   `app/worker/processor.py` (formato de dias e referências falham aqui,
+   assincronamente).
+2. `_register_job_meta` grava `job_meta:{job_id}` (86400 s) e
+   `_start_heartbeat` inicia a renovação de `job_alive:{job_id}`.
+3. `StopAwareCallback` é criado com `progress_offset=15.0` e
+   `progress_scale=70.0`, e `run_solver` executa o CP-SAT.
+4. Em sucesso, `_build_solve_response` monta o payload, `_save_result_to_redis`
+   grava `result:{job_id}` (86400 s), `progress:job_{job_id}` é reescrito com
+   **100%** (3600 s) e o webhook de resultado é disparado.
+5. Em exceção, o `except Exception` monta `SolveErrorResponse`, grava
+   `result:{job_id}` e tenta o webhook de erro. O worker nunca "morre calado".
+6. O `finally` sinaliza a thread, apaga `job_alive`/`job_meta` e fecha a conexão.
+
+## 4. Progresso e Interrupção Cooperativa (`app/solver/callbacks.py`)
+
+- **Progresso parcial:** `on_solution_callback` calcula
+  `15 + (elapsed / time_limit_seconds) * 70`, limitado à faixa de **quinze a
+  oitenta e cinco por cento**, grava `progress:job_{job_id}` (3600 s) e, quando
+  há `progress_webhook_url`, abre uma thread daemon por notificação com timeout
+  de **3 s**.
+- **Marco de 100%:** gravado apenas no Redis por `process_job` ao final
+  (`app/worker/tasks.py:199-205`), sem webhook de progresso.
+- **Parada em melhor esforço:** `_check_stop` consulta `stop_job:{job_id}`
+  somente quando o solucionador encontra uma nova solução intermediária; ao
+  detectar o sinal, marca `was_stopped` e chama `self.StopSearch()`. A rota de
+  parada **não cancela jobs na fila** e não remove o job do RQ — apenas sinaliza.
+- **Resgate:** `GET /api/v1/jobs/{job_id}/result` lê `result:{job_id}` por **24
+  horas** (86400 s), devolvendo `425 Too Early` enquanto o job não terminou e
+  `404` quando o resultado expirou.
+
+## 5. Notificações de Retorno (Webhooks)
+
+O protocolo é de **tentativa única**, sem assinatura criptográfica e sem
+retentativas:
+
+- **Resultado final:** `app/worker/processor.py:_send_webhook` usa
+  `httpx.Client(timeout=10.0)` e `raise_for_status()`. Falhas de rede
+  (`httpx.RequestError`) e HTTP 4xx/5xx são isoladas e apenas registradas; não
+  alteram o resultado já gravado no Redis.
+- **Progresso:** `app/solver/callbacks.py:_send_progress_webhook` usa
+  `httpx.post(..., timeout=3.0)` em thread paralela, na faixa de 15% a 85%;
+  falhas são silenciosas no fluxo do CP-SAT.
+- **Egress sem allowlist (vetor SSRF):** o trabalhador, o varredor e o callback
+  disparam requisições **diretamente para os endereços informados no payload,
+  sem lista interna de restrição de destinos no código** e sem validação de
+  esquema/host. A mitigação é de infraestrutura: os containers devem ter
+  **controle de saída** restrito ao servidor da aplicação principal por
+  **firewall**/regra de egress, conforme `DTC-005`, `CTN-007` e `RRS-001`.
+- **Implicação de fronteira:** como o destino é fornecido pelo cliente, a
+  restrição de saída (e não o código) é o que impede o uso do serviço como proxy
+  para a rede interna.
+
+## 6. Varredor de Órfãos e Escrita Terminal (`app/worker/sweeper.py`)
+
+- **Processo separado:** `python -m app.worker.sweeper` roda em container próprio
+  (`alocacao-sweeper`) e sobrevive à morte do *work-horse*.
+- **Ciclo:** `main` chama `_sweep_once` a cada `SWEEP_INTERVAL_SECONDS`
+  (padrão **30 s**). A varredura percorre `job_meta:*`; se `job_alive` não existe
+  e `result` também não, o job é órfão. Se há resultado, apenas remove
+  `job_meta`. Se há órfão, `_handle_orphan` grava um `SolveErrorResponse`
+  ("abortado pelo sistema, provável OOM"), dispara o webhook de erro e apaga
+  `job_meta`.
+- **Três escritores de `result:{job_id}`:** (1) `app/worker/tasks.py` no caminho
+  de sucesso, (2) `app/worker/tasks.py` no `except` de falha geral (e também em
+  `on_job_failure`, o callback de falha da fila) e (3) `app/worker/sweeper.py` no
+  tratamento do órfão.
+- **Verificação não atômica:** tanto `on_job_failure` (`exists` antes de gravar)
+  quanto o varredor (`exists` antes de tratar o órfão) checam a existência prévia
+  de resultado, mas a checagem e a escrita são operações separadas. Não há
+  `SET NX` nem **trava atômica** de exclusividade.
+- **Risco residual aceito:** existe a janela em que um erro tardio (fila ou
+  varredor) pode sobrescrever um resultado de sucesso com erro. O risco é
+  formalmente aceito em `RRS-002` e mitigado pela persistência do resultado por
+  24 horas e pela consulta ativa do Laravel à rota de resgate (`DTC-008`).
+
+## 7. Capacidade, Timeout e Proteção de Memória
+
+- **`job_timeout`:** calculado em `app/api/routes.py:solve` como
+  **`job_timeout = time_limit_seconds + 180`** (margem de **180 s** para build do
+  modelo, I/O e encerramento). Sem isso o RQ aplicaria o default de 180 s e
+  mataria o *work-horse* antes do CP-SAT concluir.
+- **Processamento serial:** a fila é atendida por uma única instância de
+  trabalhador; o paralelismo ocorre dentro do *solve* (workers do CP-SAT), não
+  entre jobs.
+- **Envelope de memória:** container do worker limitado a **4 GB**
+  (`WORKER_MEM_LIMIT=4g` / `memswap_limit`), teto de **3500 MB** para o CP-SAT
+  (`CP_SAT_MAX_MEMORY_MB`) e **4** fluxos paralelos de busca
+  (`CP_SAT_NUM_SEARCH_WORKERS`). O teto de 3500 MB deve permanecer menor que o
+  limite de 4 GB para que o CP-SAT encerre de forma controlada (retornando
+  `FEASIBLE`) antes do OOM killer matar o container.
+
+## 8. Saúde e Configuração da Memória Compartilhada
+
+- **Rota de saúde estática:** `GET /health` (`app/api/routes.py:health_check`)
+  retorna sempre `{"status": "ok"}`. Ela **não testa a conexão com o Redis** nem
+  o estado da fila; um Redis indisponível não altera a resposta.
+- **Valor padrão divergente:** `app/api/dependencies.py:6`,
+  `app/worker/tasks.py:31` e `app/worker/sweeper.py:29` usam
+  `REDIS_URL` com default `redis://localhost:6379/0`, enquanto `.env.example`
+  define `redis://redis:6379` (nome do serviço no compose). Em containers, o
+  valor do `.env` é obrigatório.
+- **Persistência:** o Redis usa o volume nomeado `redis_data`, sem política
+  explícita de teto de memória; a persistência é a padrão da imagem.
+
+## 9. Retenção, Calibração Local e Pendências Externas
+
+- **Retenção automática:** conforme a matriz da Seção 2, resultado e metadados
+  expiram em 86400 s (24 horas), progresso e parada em 3600 s, e o sinal de vida
+  em 30 s renovados a cada 15 s. O serviço não oferece expurgo sob demanda.
+- **Armazenamento local de calibração (`DOS-004`, `PLN-003`):** o utilitário
+  offline `scripts/optuna_calibrate.py:load_payloads` lê payloads institucionais
+  reais de `tmp/optuna_payloads/*.json` (default do argumento `--payload-dir`) e
+  o script também persiste artefatos em `tmp/optuna_best_weights.json`. O
+  diretório `/tmp` é ignorado pelo controle de versão (`.gitignore`); portanto,
+  os payloads ficam **fora do controle de versão e sem política de retenção, sem
+  expiração e sem expurgo**. A ratificação dessa natureza (inventário e decisão
+  de manter, sintetizar ou excluir) é pendência externa **`PND-013`**, vinculada
+  à ratificação do papel de operador em **`PND-004`**. O script é offline, não
+  integra a imagem de produção e não passa por Redis, fila ou webhook.
+- **Escopo de dados:** o fluxo de produção não trata dados pessoais; opera sobre
+  identificadores institucionais e contagens agregadas de demanda. A guarda
+  histórica por período letivo é do Laravel.
+
+## 10. Operação e Diagnóstico por Logs (stdout)
+
+Todo diagnóstico é feito por **logs em saída padrão** (`stdout`/`stderr`),
+coletados pelo Docker. Não há arquivo de log próprio nem endpoint de telemetria.
+
+| Situação | Origem | Mensagem típica |
+|---|---|---|
+| Webhook de resultado com HTTP 4xx/5xx | `app/worker/processor.py:_send_webhook` | `Webhook retornou HTTP <status> para <url>: <corpo>` |
+| Falha de rede no webhook de resultado | `app/worker/processor.py:_send_webhook` | `Falha de rede ao enviar webhook para <url>.` |
+| Webhook de erro falhou (`process_job`/`on_job_failure`) | `app/worker/tasks.py` | `Webhook ... falhou para job <id>, mas resultado está no Redis.` |
+| Falha ao renovar o sinal de vida | `app/worker/tasks.py:_start_heartbeat` | `Heartbeat falhou para job <id>.` |
+| Varredura sem órfãos / com órfãos | `app/worker/sweeper.py:main` | `Sweeper: <n> job(s) órfão(s) detectado(s).` |
+| Erro no ciclo de varredura | `app/worker/sweeper.py:main` | `Sweeper: erro no ciclo de varredura.` (com traceback) |
+| Webhook de progresso rejeitado | `app/solver/callbacks.py:_send_progress_webhook` | `Webhook de progresso retornou <status> para job <id>` |
+
+Comandos de inspeção:
+
+```bash
+docker compose -f docker-compose.prod.yml logs -f worker
+docker compose -f docker-compose.prod.yml logs -f sweeper
+docker compose -f docker-compose.prod.yml logs -f api
+docker logs alocacao-worker --tail 200
+```
+
+- **Conteúdo de terceiros:** os logs incluem a URL de destino e o corpo de
+  resposta dos webhooks fornecidos pelo Laravel, além do `trace` das exceções.
+  Por isso deve haver **restrição de acesso** aos logs dos containers, e a pilha
+  técnica contida no contrato de erro **não deve ser exibida** diretamente ao
+  usuário final. O Laravel é quem decide o que expor.
+- **Baseline da suíte:** 99 testes aprovados (`poetry run pytest`) e
+  `poetry run ruff check .` limpo no commit auditado. O script de calibração
+  (`optuna`) não é exercitado pela imagem de produção.
+
+## 11. Segurança e Fronteira de Confiança
+
+- **Rede interna privada obrigatória:** o serviço não possui autenticação
+  nativa, autorização por posse de job, allowlist de webhooks nem rate limit.
+  Deve operar **exclusivamente em rede interna privada**, protegido por
+  **firewall** e regras de bloqueio de borda, vedada a exposição pública direta
+  das portas.
+- **Egress:** a saída dos containers deve ser restrita ao servidor da aplicação
+  principal; sem isso, o destino arbitrário de webhook vira vetor SSRF.
+- **Sem senha no Redis:** aceitável apenas sob isolamento de rede (`RRS-001`).
+- **Idioma:** todas as mensagens — HTTP, webhooks, logs e erros — são emitidas
+  exclusivamente em língua portuguesa.
+- **Risco residual:** ausência de autenticação/allowlist (`RRS-001`) e entrega
+  única com escrita terminal sem trava atômica (`RRS-002`) são riscos
+  formalmente aceitos sob a operação em rede privada e a rota de resgate de 24
+  horas.
