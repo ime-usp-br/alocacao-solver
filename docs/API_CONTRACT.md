@@ -72,6 +72,30 @@ Este documento define os contratos HTTP e os schemas de dados para comunicação
   "message": "Job aceito e enfileirado com sucesso."
 }
 
+### 1.1 Validação síncrona, validação assíncrona e pré-condições do chamador
+
+*   **Aceite síncrono (borda FastAPI/Pydantic):** a rota `POST /api/v1/solve` valida apenas a estrutura do JSON, os tipos básicos dos campos e as restrições numéricas elementares dos schemas (`app/api/schemas.py:SolveRequest`), como `ge=0` em capacidades, demandas e penalidades e `ge=1` em `time_limit_seconds`. O aceite não valida a semântica temporal nem a integridade referencial.
+*   **Falhas assíncronas (trabalhador RQ):** o formato do campo `day` — abreviações `seg`, `ter`, `qua`, `qui`, `sex`, `sab` e `dom` (de segunda a domingo) — e o formato de `start`/`end` são interpretados somente no trabalhador, em `app/solver/utils.py:build_global_minutes` via `parse_day_to_index` e `parse_time_to_minutes`. Valores fora desse vocabulário, horários fora de `00:00`–`23:59`, `end <= start` e referências inválidas a horários ou salas falham de forma assíncrona durante o processamento, sendo reportados pelo payload de erro do Webhook (Seção 4), e não como `422` na submissão.
+*   **Horário civil local sem fuso:** `start` e `end` são horários civis locais no formato `HH:MM`, interpretados em minutos contínuos como `(índice_do_dia * 1440) + (hora * 60 + minuto)`, sem qualquer conversão de fuso horário, UTC ou horário de verão. O deslocamento entre dias é dado exclusivamente pelo índice do dia da semana.
+*   **Pré-condições sob responsabilidade do chamador:** o serviço não valida nem corrige na borda as garantias abaixo; o monólito Laravel deve assegurá-las antes do envio:
+    *   **Identificadores únicos:** `timeslots[].id`, `rooms[].id` e `groups[].id` devem ser únicos dentro do payload.
+    *   **Integridade referencial:** todo `timeslot_ids` de um grupo e todo `preassigned_room_id` não nulo devem apontar para identificadores existentes nas listas `timeslots` e `rooms` da mesma requisição.
+    *   **Não sobreposição temporal na mesma turma:** os horários associados a um mesmo grupo não podem se sobrepor no tempo, pois o modelo pressupõe um único bloco por horário da turma.
+*   **Submissão independente sem deduplicação:** cada chamada a `POST /api/v1/solve` gera um novo `job_id` (UUID v4) em `app/api/routes.py:solve` e enfileira um trabalho independente no RQ. Não há deduplicação por período letivo, conteúdo ou identificadores: reenvios idênticos produzem jobs distintos, cabendo ao chamador evitar duplicidades e conciliar resultados concorrentes.
+
+### 1.2 Campos aceitos na entrada mas ignorados pelo motor
+
+Os campos abaixo são aceitos pelos schemas de entrada e não são consumidos pelo motor matemático. Eles podem ser enviados para compatibilidade com o produtor, mas não alteram a alocação, a função objetivo ou as restrições. A conversão em `app/worker/processor.py:_to_internal_groups` e `_to_internal_timeslots` descarta explicitamente esses metadados.
+
+| Campo | Local no payload | Tratamento pelo motor |
+|---|---|---|
+| `version` | `meta.version` | Ignorado; nenhuma seleção de versão de contrato é aplicada. |
+| `school_term_id` | `meta.school_term_id` | Ignorado; não há particionamento ou guarda por período letivo. |
+| `label` | `timeslots[].label` | Ignorado; identifica o horário apenas para leitura humana. |
+| `type` | `groups[].type` | Ignorado; o agrupamento é determinado pelos demais campos do grupo. |
+| `class_ids` | `groups[].class_ids` | Ignorado; lista informativa das turmas originais. |
+| `coddis` | `groups[].coddis` | Ignorado; código de disciplina puramente informativo. |
+
 ## 2. Abortar Execução (Soft Stop)
 
 *   **Rota:** `POST /api/v1/jobs/{job_id}/stop`
