@@ -307,8 +307,8 @@ Versões exatas conforme `poetry.lock` (manifesto `pyproject.toml` exige
 
 ### 12.2 Alertas transitivos conhecidos
 
-Varredura SCA de referência (`docs/auditoria/_sast/relatorio-pre-scan-sast.md`)
-registrou advisories em pacotes **transitivos** (nenhum direto):
+Varredura SCA de referência (pré-scan) registrou advisories em pacotes
+**transitivos** (nenhum direto):
 
 | Pacote transitivo | Versão travada | Advisory de referência |
 |---|---|---|

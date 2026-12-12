@@ -34,8 +34,8 @@ Este documento define os contratos HTTP e os schemas de dados para comunicação
     { "id": 1, "label": "qua_1000_1140", "day": "qua", "start": "10:00", "end": "11:40" }
   ],
   "rooms":[
-    { "id": 1, "name": "B09", "capacity": 40 },
-    { "id": 2, "name": "A242", "capacity": 36 }
+    { "id": 1, "name": "B09", "capacity": 40, "available_for_auto": true },
+    { "id": 2, "name": "A242", "capacity": 36, "available_for_auto": true }
   ],
   "groups":[
     {
@@ -71,6 +71,7 @@ Este documento define os contratos HTTP e os schemas de dados para comunicação
   "status": "queued",
   "message": "Job aceito e enfileirado com sucesso."
 }
+*   **Campo `available_for_auto`:** opcional, com default `True` (`app/api/schemas.py:46`). Quando `False`, a sala não recebe alocação automática, mas ainda pode ser usada por pré-alocação manual (`preassigned_room_id`), conforme `docs/MATHEMATICAL_MODEL.md`.
 
 ### 1.1 Validação síncrona, validação assíncrona e pré-condições do chamador
 
@@ -200,3 +201,14 @@ Os campos abaixo são aceitos pelos schemas de entrada e não são consumidos pe
 *   **Sinal de vida e varredura de órfãos:** durante o processamento, `process_job` mantém `job_alive:{job_id}` renovada a cada 15 segundos com TTL de 30 segundos e registra `job_meta:{job_id}` com TTL de 86400 segundos (24 horas) contendo as URLs de Webhook. Se o processo morrer abruptamente, a thread de heartbeat morre junto, `job_alive` expira e o sweeper (`_sweep_once`, ciclo a cada 30 segundos por padrão) identifica o job sem resultado, emite o erro e remove a chave `job_meta`.
 *   **Tempo esgotado sem solução (`UNKNOWN`):** o CP-SAT retorna `UNKNOWN` quando o tempo-limite expira antes de existir qualquer solução viável. `app/solver/engine.py:run_solver` mapeia apenas `OPTIMAL`, `FEASIBLE` e `INFEASIBLE`; qualquer outro estado, incluindo `UNKNOWN`, é convertido em `SolverException`. A captura geral de `process_job` transforma essa exceção em `SolveErrorResponse` com `status: "error"`. Quando já existe solução viável ao esgotar o tempo, o resultado é `feasible`, não erro.
 *   **Recomendação ao consumidor:** o campo `trace` contém detalhes técnicos internos. Recomenda-se **não exibir** a pilha técnica diretamente ao operador final; o Laravel deve registrá-la para diagnóstico e apresentar uma mensagem amigável na interface.
+
+## 5. Saúde do Serviço (Health Check)
+
+*   **Rota:** `GET /health` (`app/api/routes.py:health_check`)
+*   **Response (200 OK):**
+```json
+{
+  "status": "ok"
+}
+```
+*   **Contrato:** a rota é estática e retorna sempre `{"status": "ok"}`. Ela **não testa** a conexão com o Redis nem o estado da fila; um Redis indisponível não altera a resposta. Detalhes operacionais em `docs/INFRA_AND_WORKER.md`, Seção 8.

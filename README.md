@@ -45,7 +45,7 @@ O fluxo de comunicação com o sistema principal (Laravel) é totalmente assínc
        +-------------------------------------- |  Worker (RQ)            |
                                                |  - Monta Modelo         |
        +-------------------------------------- |  - Executa OR-Tools     |
-       | 6. Grava progress:job_id (Polled)     |  - Gera Sugestões       |
+       | 6. Grava progress:job_{job_id}        |  - Gera Sugestões      |
        v                                       +-------------------------+
 +--------------+                                           |
 |    Redis     | <-----------------------------------------+
