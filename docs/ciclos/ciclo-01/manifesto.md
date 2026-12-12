@@ -1,27 +1,32 @@
 # Manifesto do Ciclo 01
 
 - **Ciclo:** 01
-- **Status:** em execução
-- **Atualizado em:** 2026-12-11T07:03:02-03:00
-- **Commit base:** não disponível
-- **Commit final:** dd8e59de330dd32dfd5f6d1600493e686354d6f6
-- **Plano durável:** `plano.md` (sha256: 012483e8eef5550ece3c52adfd75ad071a2a5f30fd6885148a4147fa5c6f02fe)
+- **Status:** fechado
+- **Atualizado em:** 2026-12-12T07:14:31-03:00
+- **Commit base:** c97afb35cb785cc4cc79e96363dfa838443d220e
+- **Commit final:** 88c08594e9fbdea43d096d7ee22ee762ed910869
+- **Plano durável:** `plano.md` (sha256: 8b767fc61a5474956441d354e6b72e5c0b800f660c990534b16081edeafc0c51)
 - **Deliberação durável:** `deliberacao.md` (sha256: 7592754857d8a5f20ee4fcecb5a64546bf153d11c2f124c43b72b6cfa425cfbe)
 
 ## Rastreabilidade das Etapas
 
 | Etapa | Título técnico | Commit | Status |
 | --- | --- | --- | --- |
-| ETP-001 | docs(arquitetura): alinhar visao, pacotes reais e fronteira de rede | `pendente` | pendente |
-| ETP-002 | docs(entrada): especificar validacao, pre-condicoes e campos do contrato | `pendente` | pendente |
-| ETP-003 | docs(saida): documentar estados, divisao, resgate e contrato de erros | `pendente` | pendente |
-| ETP-004 | docs(modelo): alinhar passo unico, trava manual e funcao objetivo | `pendente` | pendente |
-| ETP-005 | docs(worker): detalhar chaves, notificacoes, varredor e retencao | `pendente` | pendente |
-| ETP-006 | docs(operacao): documentar variaveis, containers, pacotes e baseline | `pendente` | pendente |
+| ETP-001 | docs(arquitetura): alinhar visao, pacotes reais e fronteira de rede | `30291830715c` | concluida |
+| ETP-002 | docs(entrada): especificar validacao, pre-condicoes e campos do contrato | `308bdc7eb210` | concluida |
+| ETP-003 | docs(saida): documentar estados, divisao, resgate e contrato de erros | `291e0a7c50e9` | concluida |
+| ETP-004 | docs(modelo): alinhar passo unico, trava manual e funcao objetivo | `bb45f0b34b67` | concluida |
+| ETP-005 | docs(worker): detalhar chaves, notificacoes, varredor e retencao | `92a6dc5ceefe` | concluida |
+| ETP-006 | docs(operacao): documentar variaveis, containers, pacotes e baseline | `88c08594e9fb` | concluida |
 
 ## Commits do Ciclo
 
-- nenhum commit de etapa registrado
+- `30291830715c` docs(arquitetura): alinhar visao, pacotes reais e fronteira de rede
+- `308bdc7eb210` docs(entrada): especificar validacao, pre-condicoes e campos do contrato
+- `291e0a7c50e9` docs(saida): documentar estados, divisao, resgate e contrato de erros
+- `bb45f0b34b67` docs(modelo): alinhar passo unico, trava manual e funcao objetivo
+- `92a6dc5ceefe` docs(worker): detalhar chaves, notificacoes, varredor e retencao
+- `88c08594e9fb` docs(operacao): documentar variaveis, containers, pacotes e baseline
 
 ## Artefatos
 

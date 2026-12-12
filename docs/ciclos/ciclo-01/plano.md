@@ -86,7 +86,7 @@ Comandos executados na raiz do repositório; presença exige saída `≥ 1`, aus
     - `rg -i "two-pass|two pass|dois passes" README.md AGENTS.md docs/API_CONTRACT.md docs/MATHEMATICAL_MODEL.md docs/INFRA_AND_WORKER.md` → zero linhas (exit code 1).
     - `rg -in "app/core|configurações globais|CORS, Redis URL" README.md AGENTS.md` → zero linhas (exit code 1).
   - **Verificação de regressão (3 rodadas estáveis):** conforme Seção 1.1 — `poetry run pytest` três vezes consecutivas com exit code 0 e `99 passed` em cada; `poetry run ruff check .` com exit code 0.
-- **Status de Execução (Fase 4):** `[ ] Pendente`
+- **Status de Execução (Fase 4):** [x] Concluída
 
 ### ETP-002 — docs(entrada): especificar validacao, pre-condicoes e campos do contrato
 
@@ -104,7 +104,7 @@ Comandos executados na raiz do repositório; presença exige saída `≥ 1`, aus
     - `rg -c "deduplica" docs/API_CONTRACT.md` → saída `≥ 1`.
     - `for f in version school_term_id label type class_ids coddis; do rg -q "\b$f\b" docs/API_CONTRACT.md; done` → exit code 0.
   - **Verificação de regressão (3 rodadas estáveis):** conforme Seção 1.1 — `poetry run pytest` três vezes consecutivas com exit code 0 e `99 passed` em cada; `poetry run ruff check .` com exit code 0.
-- **Status de Execução (Fase 4):** `[ ] Pendente`
+- **Status de Execução (Fase 4):** [x] Concluída
 
 ### ETP-003 — docs(saida): documentar estados, divisao, resgate e contrato de erros
 
@@ -123,7 +123,7 @@ Comandos executados na raiz do repositório; presença exige saída `≥ 1`, aus
     - `rg -ci "não exib" docs/API_CONTRACT.md` → saída `≥ 1`.
     - `rg -c "24 horas|86400" docs/API_CONTRACT.md` → saída `≥ 1`.
   - **Verificação de regressão (3 rodadas estáveis):** conforme Seção 1.1 — `poetry run pytest` três vezes consecutivas com exit code 0 e `99 passed` em cada; `poetry run ruff check .` com exit code 0.
-- **Status de Execução (Fase 4):** `[ ] Pendente`
+- **Status de Execução (Fase 4):** [x] Concluída
 
 ### ETP-004 — docs(modelo): alinhar passo unico, trava manual e funcao objetivo
 
@@ -143,7 +143,7 @@ Comandos executados na raiz do repositório; presença exige saída `≥ 1`, aus
     - `rg -ci "offline" docs/MATHEMATICAL_MODEL.md` → saída `≥ 1`.
     - `rg -i "two-pass|dois passes" docs/MATHEMATICAL_MODEL.md README.md docs/API_CONTRACT.md docs/INFRA_AND_WORKER.md` → zero linhas (exit code 1).
   - **Verificação de regressão (3 rodadas estáveis):** conforme Seção 1.1 — `poetry run pytest` três vezes consecutivas com exit code 0 e `99 passed` em cada; `poetry run ruff check .` com exit code 0.
-- **Status de Execução (Fase 4):** `[ ] Pendente`
+- **Status de Execução (Fase 4):** [x] Concluída
 
 ### ETP-005 — docs(worker): detalhar chaves, notificacoes, varredor e retencao
 
@@ -171,7 +171,7 @@ Comandos executados na raiz do repositório; presença exige saída `≥ 1`, aus
     - `rg -c "job_timeout" docs/INFRA_AND_WORKER.md` → `≥ 1`; `rg -c "180" docs/INFRA_AND_WORKER.md` → `≥ 1`.
     - `rg -ci "não exib|restrição de acesso" docs/INFRA_AND_WORKER.md` → `≥ 1` (logs).
   - **Verificação de regressão (3 rodadas estáveis):** conforme Seção 1.1 — `poetry run pytest` três vezes consecutivas com exit code 0 e `99 passed` em cada; `poetry run ruff check .` com exit code 0.
-- **Status de Execução (Fase 4):** `[ ] Pendente`
+- **Status de Execução (Fase 4):** [x] Concluída
 
 ### ETP-006 — docs(operacao): documentar variaveis, containers, pacotes e baseline
 
@@ -198,7 +198,7 @@ Comandos executados na raiz do repositório; presença exige saída `≥ 1`, aus
     - `rg -ci "varredor" docs/INFRA_AND_WORKER.md` → `≥ 1`; `rg -ci "sinal de vida" docs/INFRA_AND_WORKER.md` → `≥ 1`; `rg -ci "falha não capturada da fila|on_job_failure" docs/INFRA_AND_WORKER.md` → `≥ 1`.
     - `rg -ci "PND-004" README.md docs/INFRA_AND_WORKER.md` → `≥ 1`.
   - **Verificação de regressão (3 rodadas estáveis):** conforme Seção 1.1 — `poetry run pytest` três vezes consecutivas com exit code 0 e `99 passed` em cada; `poetry run ruff check .` com exit code 0.
-- **Status de Execução (Fase 4):** `[ ] Pendente`
+- **Status de Execução (Fase 4):** [x] Concluída
 
 ## 4. Grafo de Dependências (DAG)
 

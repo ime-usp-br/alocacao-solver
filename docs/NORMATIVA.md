@@ -333,3 +333,11 @@
 - **Vigência:** Ativa (Criada no Ciclo 01)
 - **Enunciado:** ENQUANTO vigorar a vedação de alterações em código e manifestos no ciclo documental, O SISTEMA DEVE ter formalmente aceito o risco residual referente aos alertas de segurança em pacotes transitivos e à ausência de testes automatizados sobre o processo varredor com memória compartilhada real, registrando ambos os pontos de forma transparente na documentação técnica.
 - **DOS de origem:** `DOS-005`, `DOS-016`
+
+### RRS-005 — Aceitação do desvio de escopo revertido na etapa ETP-001 (ressalva do escalonamento DLB-001)
+
+- **Cláusula Pétrea:** Não
+- **Vigência:** Ativa (Criada no Ciclo 01, sincronizada na Fase 5)
+- **Enunciado:** QUANDO uma etapa do ciclo documental tocar arquivos fora de seus alvos declarados e for corrigida por restauração ao snapshot canônico antes do commit, O SISTEMA DEVE ter formalmente aceito o risco residual de contaminação acidental da normativa e dos registros duráveis do ciclo por edições fora de escopo, mitigado pela guarda determinística de escopo e pela deliberação humana [B] do escalonamento `DLB-001`.
+- **Nota de sincronização:** o registro de execução da Fase 4 (`docs/auditoria/consolidado/riscos-residuais-ciclo-01.md` e `docs/ciclos/ciclo-01/riscos-residuais.md`) denomina este risco como `RRS-001`, colidindo com o `RRS-001` normativo preexistente (autenticação e isolamento de rede); este ID foi renumerado aqui para `RRS-005` a fim de preservar os IDs existentes desta Seção 5. Recomenda-se namespace próprio (ex.: `ERR-xxx`) para riscos de execução em ciclos futuros.
+- **Origem:** `FIS-001` / `DLB-001` — Etapa `ETP-001`, volta 3, canal terminal.
