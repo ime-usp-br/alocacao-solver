@@ -1,0 +1,10 @@
+name: alocacao-solver-test
+
+services:
+  test:
+    build:
+      context: .
+      dockerfile: Dockerfile.test
+    working_dir: /app
+    volumes:
+      - .:/app

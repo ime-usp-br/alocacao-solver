@@ -1,0 +1,49 @@
+# .codar.toml — gerado por `codar init` (0 tokens).
+# Stack detectada: pytest (pyproject.toml:pytest).
+# Revise somente o necessário; os comandos são modelos fixos e seguros.
+
+[testes]
+cmd_etapa = "docker compose -f docker-compose.test.yml run --rm -T --build test"
+cmd_global = "docker compose -f docker-compose.test.yml run --rm -T --build test"
+mutacao = false
+
+[git]
+branch_protegida = ["main"]
+isolar_branch = true
+push_auto = false
+
+[limites]
+max_chamadas_sessao = 120
+abortar_no_limite = false
+# timeout_padrao_s = 60
+
+[airlock]
+sanitizar_padrao = true
+ignorar_padroes = []
+ignorar_termos = []
+
+[visual]
+# url_base = "http://localhost:8000"
+rotas = []
+timeout_pagina = 30000
+# a11y = "caminho/para/axe.min.js"
+
+[eol]
+permitir_rede = false
+cache_ttl_horas = 24
+
+[sast]
+ferramentas = [
+  "semgrep",
+  "opengrep",
+  "osv-scanner",
+  "bandit",
+  "phpstan",
+  "spotbugs",
+]
+
+[perf]
+rotas = []
+tolerancia_latencia_ms = 50
+tolerancia_queries = 0
+# comando_sondagem = "python3 scripts/sondar_perf.py"
