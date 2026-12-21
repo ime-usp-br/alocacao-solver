@@ -1,6 +1,6 @@
-from typing import Literal
+from typing import Any, Literal
 
-from pydantic import BaseModel, Field, HttpUrl
+from pydantic import BaseModel, ConfigDict, Field, HttpUrl
 
 
 # ---------------------------------------------------------------------------
@@ -9,13 +9,19 @@ from pydantic import BaseModel, Field, HttpUrl
 
 
 class Meta(BaseModel):
+    model_config = ConfigDict(extra="ignore")
+
     version: str
     school_term_id: int
     webhook_url: HttpUrl
     progress_webhook_url: HttpUrl
+    generated_at: str | None = None
+    builder_class: str | None = None
 
 
 class Config(BaseModel):
+    model_config = ConfigDict(extra="ignore")
+
     strict_capacity: bool
     block_b_restriction_for_pos: bool
     block_a_restriction_for_freshmen: bool
@@ -47,6 +53,8 @@ class Room(BaseModel):
 
 
 class Group(BaseModel):
+    model_config = ConfigDict(extra="ignore")
+
     id: int
     type: Literal["single", "fusion"]
     class_ids: list[int]
@@ -57,9 +65,15 @@ class Group(BaseModel):
     timeslot_ids: list[int]
     preassigned_room_id: int | None
     same_room_cohort: str | None = None
+    nomdis: str | None = None
+    codtur: str | None = None
+    historical_adjustment_applied: bool = False
+    historical_adjustment_metadata: dict[str, Any] | None = None
 
 
 class SolveRequest(BaseModel):
+    model_config = ConfigDict(extra="ignore")
+
     meta: Meta
     config: Config
     timeslots: list[Timeslot]

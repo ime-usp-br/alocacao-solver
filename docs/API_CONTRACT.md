@@ -9,10 +9,12 @@ Este documento define os contratos HTTP e os schemas de dados para comunicação
 *   **Request Payload (Exemplo):**
 {
   "meta": {
-    "version": "1.0.0",
+    "version": "1.1.0",
     "school_term_id": 42,
     "webhook_url": "http://laravel-app/api/webhooks/allocation-result",
-    "progress_webhook_url": "http://laravel-app/api/webhooks/allocation-progress"
+    "progress_webhook_url": "http://laravel-app/api/webhooks/allocation-progress",
+    "generated_at": "2026-06-18T13:57:44-03:00",
+    "builder_class": "App\\Services\\RoomAllocationPayloadBuilder"
   },
   "config": {
     "strict_capacity": false,
@@ -48,7 +50,11 @@ Este documento define os contratos HTTP e os schemas de dados para comunicação
       "is_freshmen": false,
       "timeslot_ids": [0, 1],
       "preassigned_room_id": null,
-      "same_room_cohort": "cohort_45_sem_1"
+      "same_room_cohort": "cohort_45_sem_1",
+      "nomdis": "Introdução à Computação",
+      "codtur": "2022247",
+      "historical_adjustment_applied": true,
+      "historical_adjustment_metadata": null
     },
     {
       "id": 205,
@@ -60,7 +66,11 @@ Este documento define os contratos HTTP e os schemas de dados para comunicação
       "is_freshmen": false,
       "timeslot_ids": [0],
       "preassigned_room_id": 2,
-      "same_room_cohort": null
+      "same_room_cohort": null,
+      "nomdis": "Cálculo I",
+      "codtur": "2022248",
+      "historical_adjustment_applied": false,
+      "historical_adjustment_metadata": null
     }
   ]
 }
@@ -72,6 +82,16 @@ Este documento define os contratos HTTP e os schemas de dados para comunicação
   "message": "Job aceito e enfileirado com sucesso."
 }
 *   **Campo `available_for_auto`:** opcional, com default `True` (`app/api/schemas.py:46`). Quando `False`, a sala não recebe alocação automática, mas ainda pode ser usada por pré-alocação manual (`preassigned_room_id`), conforme `docs/MATHEMATICAL_MODEL.md`.
+*   **Versão corrente e compatibilidade:** o contrato de entrada vigente é a versão `1.1.0`. Os schemas aceitam payloads das versões `1.0.0` (legado, sem os campos opcionais abaixo) e `1.1.0`; `meta.version` é um texto livre e não sofre validação estrita de valor literal.
+*   **Campos opcionais declarados no schema (todos com default compatível com payload `1.0.0`):**
+    *   `meta.generated_at`: texto ISO-8601 opcional, default `None`.
+    *   `meta.builder_class`: texto opcional, default `None`.
+    *   `groups[].nomdis`: nome da disciplina, texto opcional, default `None`.
+    *   `groups[].codtur`: código da turma, texto opcional, default `None`.
+    *   `groups[].historical_adjustment_applied`: booleano opcional, default `False`.
+    *   `groups[].historical_adjustment_metadata`: objeto JSON opcional, default `None`.
+*   **Política explícita de campos extras:** `Meta`, `Config`, `Group` e `SolveRequest` declaram `model_config = ConfigDict(extra="ignore")`. Campos desconhecidos em qualquer nível são ignorados sem erro na validação.
+*   **`priority_weight`:** não faz parte de `Config`, não é declarado no schema nem exigido do chamador; caso seja enviado como campo extra em `config`, é ignorado pela política `extra="ignore"`.
 
 ### 1.1 Validação síncrona, validação assíncrona e pré-condições do chamador
 
@@ -96,6 +116,15 @@ Os campos abaixo são aceitos pelos schemas de entrada e não são consumidos pe
 | `type` | `groups[].type` | Ignorado; o agrupamento é determinado pelos demais campos do grupo. |
 | `class_ids` | `groups[].class_ids` | Ignorado; lista informativa das turmas originais. |
 | `coddis` | `groups[].coddis` | Ignorado; código de disciplina puramente informativo. |
+| `generated_at` | `meta.generated_at` | Opcional; ignorado pelo motor. |
+| `builder_class` | `meta.builder_class` | Opcional; ignorado pelo motor. |
+| `nomdis` | `groups[].nomdis` | Opcional; ignorado pelo motor. |
+| `codtur` | `groups[].codtur` | Opcional; ignorado pelo motor. |
+| `historical_adjustment_applied` | `groups[].historical_adjustment_applied` | Opcional; ignorado pelo motor. |
+| `historical_adjustment_metadata` | `groups[].historical_adjustment_metadata` | Opcional; ignorado pelo motor. |
+| `priority_weight` | `config.priority_weight` (extra) | Desconhecido; ignorado por `extra="ignore"`, não declarado em `Config`. |
+
+Campos desconhecidos adicionais não listados acima também são aceitos e ignorados pela política `extra="ignore"` dos schemas de entrada.
 
 ## 2. Abortar Execução (parada cooperativa em melhor esforço)
 
