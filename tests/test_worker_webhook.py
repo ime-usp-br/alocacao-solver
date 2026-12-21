@@ -253,6 +253,7 @@ class TestProcessJobWebhook:
                     result = json.loads(raw)
                     assert result["status"] == "error"
                     assert "Solver crash" in result["message"]
+                    assert "RuntimeError: Solver crash" in result["trace"]
 
                     mock_client.post.assert_called_once()
                     call_args = mock_client.post.call_args
@@ -384,6 +385,136 @@ class TestProcessJobWebhook:
                         "X-Webhook-Token": "segredo-erro"
                     }
 
+    def _run_process_job_scenario(
+        self,
+        job_id: str,
+        solver_result: SolverResult,
+        was_stopped: bool = False,
+    ) -> tuple[
+        dict[str, Any],
+        dict[str, Any],
+        list[tuple[str, dict[str, Any]]],
+    ]:
+        fake_redis = fakeredis.FakeRedis()
+        payload = _make_valid_payload(job_id)
+        sent_webhooks: list[tuple[str, dict[str, Any]]] = []
+
+        def fake_solver(*args: Any, **kwargs: Any) -> SolverResult:
+            callback = kwargs.get("callback")
+            if was_stopped and callback is not None:
+                callback.was_stopped = True
+            return solver_result
+
+        def fake_webhook(url: str, webhook_payload: dict[str, Any]) -> None:
+            sent_webhooks.append((url, webhook_payload))
+
+        with patch("app.worker.tasks.redis.from_url", return_value=fake_redis):
+            with patch("app.worker.tasks.run_solver", side_effect=fake_solver):
+                with patch("app.worker.tasks._send_webhook", side_effect=fake_webhook):
+                    process_job(payload)
+
+        raw_result = fake_redis.get(f"result:{job_id}")
+        assert raw_result is not None
+        raw_progress = fake_redis.get(f"progress:job_{job_id}")
+        assert raw_progress is not None
+        ttl = fake_redis.ttl(f"progress:job_{job_id}")
+        assert 0 < ttl <= 3600
+        return json.loads(raw_result), json.loads(raw_progress), sent_webhooks
+
+    def test_process_job_terminal_progress_differs_by_status(self) -> None:
+        scenarios = {
+            "optimal": (
+                SolverResult(
+                    status="optimal",
+                    solve_time_seconds=1.0,
+                    objective_value=0.0,
+                    allocations=[(101, 1)],
+                    unassigned_groups=[],
+                    suggestions=[],
+                    solutions_found=1,
+                ),
+                False,
+                "optimal",
+            ),
+            "feasible": (
+                SolverResult(
+                    status="feasible",
+                    solve_time_seconds=1.0,
+                    objective_value=10.0,
+                    allocations=[(101, 1)],
+                    unassigned_groups=[],
+                    suggestions=[],
+                    solutions_found=1,
+                ),
+                False,
+                "feasible",
+            ),
+            "stopped": (
+                SolverResult(
+                    status="feasible",
+                    solve_time_seconds=1.0,
+                    objective_value=500.0,
+                    allocations=[(101, 1)],
+                    unassigned_groups=[102],
+                    suggestions=[(103, 0, 1)],
+                    solutions_found=1,
+                ),
+                True,
+                "stopped",
+            ),
+            "infeasible": (
+                SolverResult(
+                    status="infeasible",
+                    solve_time_seconds=1.0,
+                    objective_value=0.0,
+                    allocations=[],
+                    unassigned_groups=[],
+                    suggestions=[],
+                    solutions_found=0,
+                ),
+                False,
+                "infeasible",
+            ),
+        }
+        messages: dict[str, str] = {}
+
+        for key, (solver_result, was_stopped, expected_status) in scenarios.items():
+            result, progress, sent_webhooks = self._run_process_job_scenario(
+                f"test-status-{key}-job",
+                solver_result,
+                was_stopped=was_stopped,
+            )
+
+            assert result["status"] == expected_status
+            assert progress["progress"] == 100.0
+            assert isinstance(progress["message"], str)
+            assert progress["message"]
+            messages[key] = progress["message"]
+            assert sent_webhooks == [(WEBHOOK_URL, result)]
+
+            if key in ("optimal", "feasible"):
+                assert result["allocations"] == [{"group_id": 101, "room_id": 1}]
+                assert result["unassigned_groups"] == []
+                assert result["suggestions"] == []
+            elif key == "stopped":
+                assert result["allocations"] == [{"group_id": 101, "room_id": 1}]
+                assert result["unassigned_groups"] == [102]
+                assert result["suggestions"] == [
+                    {"group_id": 103, "timeslot_id": 0, "suggested_room_id": 1}
+                ]
+                assert "message" not in result
+                assert "trace" not in result
+            else:
+                assert result["allocations"] == []
+                assert result["unassigned_groups"] == []
+                assert result["suggestions"] == []
+
+        assert len(set(messages.values())) == 4
+        assert "ótima" in messages["optimal"]
+        assert "viável" in messages["feasible"]
+        assert "interrompida" in messages["stopped"]
+        assert "inviável" in messages["infeasible"]
+
 
 class TestOnJobFailureWebhook:
     def _make_job(self, job_id: str = "failure-job") -> MagicMock:
@@ -404,9 +535,7 @@ class TestOnJobFailureWebhook:
             call_order.append("webhook")
 
         with patch("app.worker.tasks.redis.from_url", return_value=fake_redis):
-            with patch(
-                "app.worker.tasks._save_result_to_redis", side_effect=mock_save
-            ):
+            with patch("app.worker.tasks._save_result_to_redis", side_effect=mock_save):
                 with patch("app.worker.tasks._send_webhook", side_effect=mock_webhook):
                     on_job_failure(job, "RuntimeError: boom")
 
@@ -438,3 +567,5 @@ class TestOnJobFailureWebhook:
                 }
                 stored = json.loads(fake_redis.get("result:test-failure-token-job"))
                 assert stored["status"] == "error"
+                assert "RuntimeError: boom" in stored["message"]
+                assert "RuntimeError: boom" in stored["trace"]

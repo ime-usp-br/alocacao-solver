@@ -2,11 +2,13 @@
 
 from __future__ import annotations
 
+import copy
 import json
 from typing import Any, Generator
-from unittest.mock import patch
+from unittest.mock import MagicMock, patch
 
 import fakeredis
+import httpx
 import pytest
 import respx
 from fastapi.testclient import TestClient
@@ -163,7 +165,7 @@ class TestE2ELifecycle:
         e2e_client: TestClient,
         e2e_redis: fakeredis.FakeRedis,
     ) -> None:
-        """Rota de resultado deve retornar 425 enquanto o job está na fila."""
+        """Rota de resultado deve retornar 425 enquanto o job está na fila e 404 quando inexistente."""
         response = e2e_client.post("/api/v1/solve", json=FULL_PAYLOAD)
         job_id = response.json()["job_id"]
 
@@ -171,6 +173,10 @@ class TestE2ELifecycle:
         assert response.status_code == 425
         assert "processando" in response.json()["detail"]
         assert response.headers.get("retry-after") == "10"
+
+        missing = e2e_client.get("/api/v1/jobs/job-inexistente/result")
+        assert missing.status_code == 404
+        assert "não existe" in missing.json()["detail"]
 
     def test_e2e_webhook_error_still_saves_redis(
         self,
@@ -209,6 +215,12 @@ class TestE2ELifecycle:
         e2e_redis: fakeredis.FakeRedis,
     ) -> None:
         """Soft Stop: grava chave no Redis antes do worker iniciar e valida interrupção."""
+        soft_stop_payload = copy.deepcopy(FULL_PAYLOAD)
+        second_group = copy.deepcopy(FULL_PAYLOAD["groups"][0])
+        second_group["id"] = 102
+        second_group["class_ids"] = [102]
+        soft_stop_payload["groups"].append(second_group)
+
         with respx.mock:
             route = respx.post(WEBHOOK_URL).mock(return_value=Response(200))
             respx.post(FULL_PAYLOAD["meta"]["progress_webhook_url"]).mock(
@@ -216,7 +228,7 @@ class TestE2ELifecycle:
             )
 
             # 1. Enfileira job
-            response = e2e_client.post("/api/v1/solve", json=FULL_PAYLOAD)
+            response = e2e_client.post("/api/v1/solve", json=soft_stop_payload)
             job_id = response.json()["job_id"]
 
             # 2. Grava sinal de parada no Redis ANTES de rodar o worker
@@ -234,9 +246,196 @@ class TestE2ELifecycle:
             result = response.json()
             assert result["job_id"] == job_id
             assert result["status"] == "stopped"
+            assert len(result["allocations"]) <= 1
+            assert len(result["unassigned_groups"]) >= 1
+            assert len(result["allocations"]) + len(result["unassigned_groups"]) == 2
+            assert result["suggestions"] == []
+            assert "message" not in result
+            assert "trace" not in result
 
             # 5. Webhook disparado com a solução parcial
             assert route.called
             assert route.call_count == 1
             webhook_body = json.loads(route.calls.last.request.content)
             assert webhook_body == result
+
+            # 6. Progresso final diferenciado para o estado interrompido
+            progress_raw = e2e_redis.get(f"progress:job_{job_id}")
+            assert progress_raw is not None
+            progress = json.loads(progress_raw)
+            assert progress["progress"] == 100.0
+            assert "interrompida" in progress["message"]
+            assert 0 < e2e_redis.ttl(f"progress:job_{job_id}") <= 3600
+
+    def test_e2e_infeasible_returns_empty_lists(
+        self,
+        e2e_client: TestClient,
+        e2e_worker: SimpleWorker,
+        e2e_redis: fakeredis.FakeRedis,
+    ) -> None:
+        """Problema inviável retorna status infeasible com as três listas vazias."""
+        infeasible_payload = copy.deepcopy(FULL_PAYLOAD)
+        first_group = copy.deepcopy(FULL_PAYLOAD["groups"][0])
+        first_group["preassigned_room_id"] = 1
+        second_group = copy.deepcopy(first_group)
+        second_group["id"] = 102
+        second_group["class_ids"] = [102]
+        infeasible_payload["groups"] = [first_group, second_group]
+
+        with respx.mock:
+            route = respx.post(WEBHOOK_URL).mock(return_value=Response(200))
+            respx.post(FULL_PAYLOAD["meta"]["progress_webhook_url"]).mock(
+                return_value=Response(200)
+            )
+
+            response = e2e_client.post("/api/v1/solve", json=infeasible_payload)
+            assert response.status_code == 202
+            job_id = response.json()["job_id"]
+
+            with patch("app.worker.tasks.redis.from_url", return_value=e2e_redis):
+                e2e_worker.work(burst=True)
+
+            raw = e2e_redis.get(f"result:{job_id}")
+            assert raw is not None
+            result = json.loads(raw)
+            assert result["job_id"] == job_id
+            assert result["status"] == "infeasible"
+            assert result["allocations"] == []
+            assert result["unassigned_groups"] == []
+            assert result["suggestions"] == []
+            assert "message" not in result
+            assert "trace" not in result
+
+            rescue = e2e_client.get(f"/api/v1/jobs/{job_id}/result")
+            assert rescue.status_code == 200
+            assert rescue.json() == result
+
+            progress_raw = e2e_redis.get(f"progress:job_{job_id}")
+            assert progress_raw is not None
+            progress = json.loads(progress_raw)
+            assert progress["progress"] == 100.0
+            assert "inviável" in progress["message"]
+
+            assert route.called
+            assert route.call_count == 1
+            assert json.loads(route.calls.last.request.content) == result
+
+    def test_e2e_unknown_cpsat_status_persists_error_response(
+        self,
+        e2e_redis: fakeredis.FakeRedis,
+        monkeypatch: pytest.MonkeyPatch,
+    ) -> None:
+        """Status UNKNOWN do CP-SAT vira SolverException e SolveErrorResponse persistido/notificado."""
+        from ortools.sat.python import cp_model
+
+        from app.solver.engine import (
+            GroupData,
+            RoomData,
+            SolverConfig,
+            SolverException,
+            TimeslotData,
+            run_solver,
+        )
+        from app.worker.tasks import process_job
+
+        monkeypatch.setenv("ALOCACAO_SOLVER_API_TOKEN", TEST_API_TOKEN)
+
+        solver_config = SolverConfig(
+            strict_capacity=False,
+            block_b_restriction_for_pos=True,
+            block_a_restriction_for_freshmen=False,
+            undergrad_in_block_a_penalty=0.0,
+            pos_in_block_b_penalty=0.0,
+            waste_penalty=1.5,
+            unassigned_penalty=1000.0,
+            time_limit_seconds=5,
+        )
+        timeslots = [TimeslotData(id=0, day="seg", start="08:00", end="09:40")]
+        rooms = [RoomData(id=1, name="B09", capacity=40)]
+        groups = [
+            GroupData(
+                id=101,
+                tiptur="Graduacao",
+                demand=30,
+                is_freshmen=False,
+                timeslot_ids=[0],
+                preassigned_room_id=None,
+            )
+        ]
+
+        with patch.object(cp_model.CpSolver, "Solve", return_value=cp_model.UNKNOWN):
+            with pytest.raises(SolverException) as exc_info:
+                run_solver(solver_config, timeslots, rooms, groups)
+
+        assert "Status inesperado do CP-SAT" in str(exc_info.value)
+        assert "UNKNOWN" in str(exc_info.value)
+
+        network_job_id = "unknown-cpsat-network-error-job"
+        network_payload = copy.deepcopy(FULL_PAYLOAD)
+        network_payload["job_id"] = network_job_id
+
+        with patch("app.worker.tasks.redis.from_url", return_value=e2e_redis):
+            with patch.object(
+                cp_model.CpSolver, "Solve", return_value=cp_model.UNKNOWN
+            ):
+                with patch("httpx.Client") as mock_client_class:
+                    mock_client = MagicMock()
+                    mock_client_class.return_value.__enter__.return_value = mock_client
+                    mock_client.post.side_effect = httpx.ConnectTimeout("timeout")
+
+                    process_job(network_payload)
+
+                    mock_client.post.assert_called_once()
+                    call_args = mock_client.post.call_args
+                    assert call_args.args[0] == WEBHOOK_URL
+                    assert call_args.kwargs["headers"] == {
+                        "X-Webhook-Token": TEST_API_TOKEN
+                    }
+
+        raw = e2e_redis.get(f"result:{network_job_id}")
+        assert raw is not None
+        result = json.loads(raw)
+        assert result["job_id"] == network_job_id
+        assert result["status"] == "error"
+        assert "Status inesperado do CP-SAT" in result["message"]
+        assert "UNKNOWN" in result["message"]
+        assert "SolverException" in result["trace"]
+
+        http_job_id = "unknown-cpsat-http-error-job"
+        http_payload = copy.deepcopy(FULL_PAYLOAD)
+        http_payload["job_id"] = http_job_id
+        mock_response = MagicMock()
+        mock_response.status_code = 500
+        mock_response.text = "erro interno"
+        mock_response.raise_for_status.side_effect = httpx.HTTPStatusError(
+            "erro http",
+            request=MagicMock(),
+            response=mock_response,
+        )
+
+        with patch("app.worker.tasks.redis.from_url", return_value=e2e_redis):
+            with patch.object(
+                cp_model.CpSolver, "Solve", return_value=cp_model.UNKNOWN
+            ):
+                with patch("httpx.Client") as mock_client_class:
+                    mock_client = MagicMock()
+                    mock_client_class.return_value.__enter__.return_value = mock_client
+                    mock_client.post.return_value = mock_response
+
+                    process_job(http_payload)
+
+                    mock_client.post.assert_called_once()
+                    call_args = mock_client.post.call_args
+                    assert call_args.args[0] == WEBHOOK_URL
+                    assert call_args.kwargs["headers"] == {
+                        "X-Webhook-Token": TEST_API_TOKEN
+                    }
+                    assert call_args.kwargs["json"]["status"] == "error"
+
+        raw_http = e2e_redis.get(f"result:{http_job_id}")
+        assert raw_http is not None
+        http_result = json.loads(raw_http)
+        assert http_result["status"] == "error"
+        assert "Status inesperado do CP-SAT" in http_result["message"]
+        assert "UNKNOWN" in http_result["message"]
+        assert "SolverException" in http_result["trace"]

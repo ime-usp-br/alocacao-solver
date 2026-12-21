@@ -32,6 +32,21 @@ _WEBHOOK_TOKEN_HEADER = "X-Webhook-Token"
 _MAX_ERROR_BODY_LENGTH = 200
 _REDACTED = "[REDIGIDO]"
 
+_TERMINAL_PROGRESS_MESSAGES: dict[str, str] = {
+    "optimal": "Otimização concluída com solução ótima.",
+    "feasible": "Otimização concluída com solução viável.",
+    "stopped": "Otimização interrompida; melhor solução parcial preservada.",
+    "infeasible": "Otimização concluída sem solução viável (problema inviável).",
+}
+
+
+def _terminal_progress_message(status: str) -> str:
+    """Retorna a mensagem terminal em português diferenciada pelo status."""
+    return _TERMINAL_PROGRESS_MESSAGES.get(
+        status,
+        f"Otimização finalizada com status '{status}'.",
+    )
+
 
 def _to_internal_config(config: Any) -> SolverConfig:
     return SolverConfig(

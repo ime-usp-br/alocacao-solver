@@ -26,6 +26,7 @@ from app.worker.processor import (
     _build_solve_response,
     _save_result_to_redis,
     _send_webhook,
+    _terminal_progress_message,
     _to_internal_config,
     _to_internal_groups,
     _to_internal_rooms,
@@ -203,7 +204,10 @@ def process_job(job_data: dict[str, Any]) -> None:
             f"progress:job_{job_id}",
             3600,
             json.dumps(
-                {"progress": 100.0, "message": "Otimização concluída com sucesso."}
+                {
+                    "progress": 100.0,
+                    "message": _terminal_progress_message(global_status),
+                }
             ),
         )
 
