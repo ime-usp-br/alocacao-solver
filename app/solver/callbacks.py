@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import json
 import logging
+import os
 import threading
 import time
 from typing import TYPE_CHECKING, Any
@@ -97,12 +98,19 @@ class StopAwareCallback(cp_model.CpSolverSolutionCallback):
             thread.start()
 
     def _send_progress_webhook(self, payload: dict[str, Any]) -> None:
-        try:
-            response = httpx.post(
-                self._progress_webhook_url,
-                json=payload,
-                timeout=3.0,
+        token = os.getenv("ALOCACAO_SOLVER_API_TOKEN", "").strip() or None
+        request_kwargs: dict[str, Any] = {"json": payload, "timeout": 3.0}
+        if token:
+            request_kwargs["headers"] = {"X-Webhook-Token": token}
+        else:
+            logger.warning(
+                "ALOCACAO_SOLVER_API_TOKEN não configurada; enviando webhook de "
+                "progresso sem X-Webhook-Token para job %s.",
+                self._job_id,
             )
+
+        try:
+            response = httpx.post(self._progress_webhook_url, **request_kwargs)
             if response.status_code >= 400:
                 logger.warning(
                     "Webhook de progresso retornou %s para job %s",

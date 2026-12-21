@@ -9,6 +9,7 @@ from typing import Any
 import httpx
 import redis
 
+from app.api.dependencies import get_solver_api_token
 from app.api.schemas import (
     Allocation,
     Group,
@@ -26,6 +27,10 @@ from app.solver.engine import (
 )
 
 logger = logging.getLogger(__name__)
+
+_WEBHOOK_TOKEN_HEADER = "X-Webhook-Token"
+_MAX_ERROR_BODY_LENGTH = 200
+_REDACTED = "[REDIGIDO]"
 
 
 def _to_internal_config(config: Any) -> SolverConfig:
@@ -111,6 +116,12 @@ def _build_solve_response(
     return response.model_dump(mode="json")
 
 
+def _sanitize_error_body(body: str, token: str | None) -> str:
+    if token:
+        body = body.replace(token, _REDACTED)
+    return body[:_MAX_ERROR_BODY_LENGTH]
+
+
 def _send_webhook(url: str, payload: dict[str, Any]) -> None:
     """
     Dispara o webhook para o Laravel.
@@ -118,16 +129,27 @@ def _send_webhook(url: str, payload: dict[str, Any]) -> None:
     Falhas de rede e erros HTTP (4xx/5xx) são isoladas via try/except
     para não contaminar o fluxo principal do worker.
     """
+    token = get_solver_api_token()
+    request_kwargs: dict[str, Any] = {"json": payload}
+    if token:
+        request_kwargs["headers"] = {_WEBHOOK_TOKEN_HEADER: token}
+    else:
+        logger.warning(
+            "ALOCACAO_SOLVER_API_TOKEN não configurada; enviando webhook sem %s para %s.",
+            _WEBHOOK_TOKEN_HEADER,
+            url,
+        )
+
     try:
         with httpx.Client(timeout=10.0) as client:
-            response = client.post(url, json=payload)
+            response = client.post(url, **request_kwargs)
             response.raise_for_status()
     except httpx.HTTPStatusError as exc:
         logger.warning(
             "Webhook retornou HTTP %s para %s: %s",
             exc.response.status_code,
             url,
-            exc.response.text,
+            _sanitize_error_body(exc.response.text, token),
         )
     except httpx.RequestError:
         logger.warning("Falha de rede ao enviar webhook para %s.", url)
