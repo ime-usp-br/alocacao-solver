@@ -320,9 +320,54 @@ class TestE2ELifecycle:
             assert route.call_count == 1
             assert json.loads(route.calls.last.request.content) == result
 
+    def test_e2e_v1_1_0_payload_with_optional_fields(
+        self,
+        e2e_client: TestClient,
+        e2e_worker: SimpleWorker,
+        e2e_redis: fakeredis.FakeRedis,
+    ) -> None:
+        """Payload 1.1.0 com os seis campos opcionais e extras é aceito no fluxo E2E."""
+        payload = copy.deepcopy(FULL_PAYLOAD)
+        payload["meta"]["version"] = "1.1.0"
+        payload["meta"]["generated_at"] = "2026-06-18T13:57:44-03:00"
+        payload["meta"]["builder_class"] = "App\\Services\\RoomAllocationPayloadBuilder"
+        payload["config"]["priority_weight"] = 7
+        group = payload["groups"][0]
+        group["nomdis"] = "Introdução à Computação"
+        group["codtur"] = "2022247"
+        group["historical_adjustment_applied"] = True
+        group["historical_adjustment_metadata"] = {"source": "historico", "delta": 2}
+        group["campo_desconhecido"] = "x"
+
+        with respx.mock:
+            route = respx.post(WEBHOOK_URL).mock(return_value=Response(200))
+            respx.post(FULL_PAYLOAD["meta"]["progress_webhook_url"]).mock(
+                return_value=Response(200)
+            )
+
+            response = e2e_client.post("/api/v1/solve", json=payload)
+            assert response.status_code == 202
+            job_id = response.json()["job_id"]
+
+            with patch("app.worker.tasks.redis.from_url", return_value=e2e_redis):
+                e2e_worker.work(burst=True)
+
+            rescue = e2e_client.get(f"/api/v1/jobs/{job_id}/result")
+            assert rescue.status_code == 200
+            result = rescue.json()
+            assert result["job_id"] == job_id
+            assert result["status"] in ("optimal", "feasible")
+            assert "priority_weight" not in result
+            assert "nomdis" not in result
+            assert "historical_adjustment_metadata" not in result
+            assert json.loads(e2e_redis.get(f"result:{job_id}")) == result
+            assert route.called
+            assert json.loads(route.calls.last.request.content) == result
+
     def test_e2e_unknown_cpsat_status_persists_error_response(
         self,
         e2e_redis: fakeredis.FakeRedis,
+        e2e_client: TestClient,
         monkeypatch: pytest.MonkeyPatch,
     ) -> None:
         """Status UNKNOWN do CP-SAT vira SolverException e SolveErrorResponse persistido/notificado."""
@@ -395,11 +440,16 @@ class TestE2ELifecycle:
         raw = e2e_redis.get(f"result:{network_job_id}")
         assert raw is not None
         result = json.loads(raw)
+        assert set(result) == {"job_id", "status", "message", "trace"}
         assert result["job_id"] == network_job_id
         assert result["status"] == "error"
         assert "Status inesperado do CP-SAT" in result["message"]
         assert "UNKNOWN" in result["message"]
         assert "SolverException" in result["trace"]
+
+        rescued = e2e_client.get(f"/api/v1/jobs/{network_job_id}/result")
+        assert rescued.status_code == 200
+        assert rescued.json() == result
 
         http_job_id = "unknown-cpsat-http-error-job"
         http_payload = copy.deepcopy(FULL_PAYLOAD)
@@ -435,7 +485,12 @@ class TestE2ELifecycle:
         raw_http = e2e_redis.get(f"result:{http_job_id}")
         assert raw_http is not None
         http_result = json.loads(raw_http)
+        assert set(http_result) == {"job_id", "status", "message", "trace"}
         assert http_result["status"] == "error"
         assert "Status inesperado do CP-SAT" in http_result["message"]
         assert "UNKNOWN" in http_result["message"]
         assert "SolverException" in http_result["trace"]
+
+        rescued_http = e2e_client.get(f"/api/v1/jobs/{http_job_id}/result")
+        assert rescued_http.status_code == 200
+        assert rescued_http.json() == http_result

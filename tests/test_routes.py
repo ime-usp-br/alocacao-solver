@@ -1,3 +1,4 @@
+import copy
 import json
 import logging
 from typing import Generator
@@ -269,7 +270,11 @@ class TestAuthentication:
         assert fake_redis.get(f"stop_job:{job_id}") is None
         assert result_response.json() != result_payload
 
-    @pytest.mark.parametrize("token_value", [None, TEST_API_TOKEN])
+    @pytest.mark.parametrize(
+        "token_value",
+        [None, "", TEST_API_TOKEN],
+        ids=["ausente", "vazia", "configurada"],
+    )
     def test_health_is_public_with_and_without_token_configured(
         self,
         monkeypatch: pytest.MonkeyPatch,
@@ -304,3 +309,129 @@ class TestAuthentication:
         assert TEST_API_TOKEN not in caplog.text
         assert received_token not in caplog.text
         assert "autenticação" in response.json()["detail"]
+
+    def test_authentication_secret_not_exposed_on_stop_and_result(
+        self,
+        caplog: pytest.LogCaptureFixture,
+        fake_redis: fakeredis.FakeRedis,
+    ) -> None:
+        caplog.set_level(logging.DEBUG)
+        received_token = "outro-token-recebido-sensivel"
+        job_id = "job-segredo-stop-result"
+        Queue(connection=fake_redis).enqueue(process_job, {}, job_id=job_id)
+        result_payload = {"job_id": job_id, "status": "optimal"}
+        fake_redis.set(f"result:{job_id}", json.dumps(result_payload))
+        invalid_headers = {"X-Webhook-Token": received_token}
+
+        stop_response = client.post(
+            f"/api/v1/jobs/{job_id}/stop", headers=invalid_headers
+        )
+        result_response = client.get(
+            f"/api/v1/jobs/{job_id}/result", headers=invalid_headers
+        )
+
+        assert stop_response.status_code == 401
+        assert result_response.status_code == 401
+        for response in (stop_response, result_response):
+            assert TEST_API_TOKEN not in response.text
+            assert received_token not in response.text
+            assert "autenticação" in response.json()["detail"]
+        assert TEST_API_TOKEN not in caplog.text
+        assert received_token not in caplog.text
+        assert fake_redis.get(f"stop_job:{job_id}") is None
+        assert result_response.json() != result_payload
+
+
+def _payload_v1_1_0_with_optional_fields() -> dict:
+    payload = copy.deepcopy(SOLVE_PAYLOAD)
+    payload["meta"]["version"] = "1.1.0"
+    payload["meta"]["generated_at"] = "2026-06-18T13:57:44-03:00"
+    payload["meta"]["builder_class"] = "App\\Services\\RoomAllocationPayloadBuilder"
+    group = payload["groups"][0]
+    group["nomdis"] = "Introdução à Computação"
+    group["codtur"] = "2022247"
+    group["historical_adjustment_applied"] = True
+    group["historical_adjustment_metadata"] = {"source": "historico", "delta": 2}
+    return payload
+
+
+@pytest.mark.parametrize(
+    ("version", "with_optional_fields"),
+    [
+        ("1.0.0", False),
+        ("1.1.0", True),
+        ("1.1.0", False),
+    ],
+    ids=["legado-1.0.0", "1.1.0-com-opcionais", "1.1.0-sem-opcionais"],
+)
+def test_solve_accepts_contract_versions_and_ignores_extras(
+    fake_redis: fakeredis.FakeRedis,
+    version: str,
+    with_optional_fields: bool,
+) -> None:
+    payload = (
+        _payload_v1_1_0_with_optional_fields()
+        if with_optional_fields
+        else copy.deepcopy(SOLVE_PAYLOAD)
+    )
+    payload["meta"]["version"] = version
+    payload["config"]["priority_weight"] = 7
+    payload["config"]["campo_desconhecido"] = "x"
+    payload["meta"]["campo_desconhecido"] = "x"
+    payload["groups"][0]["campo_desconhecido"] = "x"
+    payload["campo_desconhecido"] = "x"
+
+    response = client.post("/api/v1/solve", json=payload, headers=AUTH_HEADERS)
+
+    assert response.status_code == 202
+    data = response.json()
+    assert data["status"] == "queued"
+    assert Queue(connection=fake_redis).count == 1
+    assert "priority_weight" not in response.json()
+    assert TEST_API_TOKEN not in response.text
+
+
+def test_authentication_reads_token_dynamically_between_requests(
+    monkeypatch: pytest.MonkeyPatch,
+    fake_redis: fakeredis.FakeRedis,
+) -> None:
+    job_id = "job-leitura-dinamica"
+    Queue(connection=fake_redis).enqueue(process_job, {}, job_id=job_id)
+    result_payload = {"job_id": job_id, "status": "optimal"}
+    fake_redis.set(f"result:{job_id}", json.dumps(result_payload))
+    queue = Queue(connection=fake_redis)
+
+    monkeypatch.delenv("ALOCACAO_SOLVER_API_TOKEN", raising=False)
+    denied_solve = client.post(
+        "/api/v1/solve", json=SOLVE_PAYLOAD, headers=AUTH_HEADERS
+    )
+    denied_stop = client.post(f"/api/v1/jobs/{job_id}/stop", headers=AUTH_HEADERS)
+    denied_result = client.get(f"/api/v1/jobs/{job_id}/result", headers=AUTH_HEADERS)
+    assert denied_solve.status_code == 401
+    assert denied_stop.status_code == 401
+    assert denied_result.status_code == 401
+    assert queue.count == 1
+    assert fake_redis.get(f"stop_job:{job_id}") is None
+
+    monkeypatch.setenv("ALOCACAO_SOLVER_API_TOKEN", TEST_API_TOKEN)
+    allowed_solve = client.post(
+        "/api/v1/solve", json=SOLVE_PAYLOAD, headers=AUTH_HEADERS
+    )
+    allowed_stop = client.post(f"/api/v1/jobs/{job_id}/stop", headers=AUTH_HEADERS)
+    allowed_result = client.get(f"/api/v1/jobs/{job_id}/result", headers=AUTH_HEADERS)
+    assert allowed_solve.status_code == 202
+    assert allowed_stop.status_code == 200
+    assert allowed_result.status_code == 200
+    assert allowed_result.json() == result_payload
+    assert queue.count == 2
+    assert fake_redis.get(f"stop_job:{job_id}") == b"true"
+
+    monkeypatch.setenv("ALOCACAO_SOLVER_API_TOKEN", "token-alternado-valido")
+    stale_result = client.get(f"/api/v1/jobs/{job_id}/result", headers=AUTH_HEADERS)
+    rotated_result = client.get(
+        f"/api/v1/jobs/{job_id}/result",
+        headers={"X-Webhook-Token": "token-alternado-valido"},
+    )
+    assert stale_result.status_code == 401
+    assert rotated_result.status_code == 200
+    assert rotated_result.json() == result_payload
