@@ -23,8 +23,15 @@ auditado.
 - **Fila e Background Jobs:** `rq` (Redis Queue), executado por um **trabalhador
   serial em instância única** (`docker-compose.prod.yml`, serviço `worker`,
   `command: ["rq", "worker"]`).
+- **Redis:** usa a imagem própria `redis:7-alpine`; **não é construído pelo
+  `Dockerfile`**. O volume nomeado `redis_data` preserva os dados entre
+  reconstruções dos containers da aplicação.
 - **Engine Matemática:** Google OR-Tools CP-SAT, resolvido em passo único por
   `app/solver/engine.py:run_solver`.
+- **Configuração centralizada:** `app/api/dependencies.py:validate_runtime_config`
+  valida `REDIS_URL` e a conexão com o Redis no boot da API (`app/api/routes.py:lifespan`),
+  de `app/worker/tasks.py:process_job` e de `app/worker/sweeper.py:main`, sem
+  registrar segredo; `GET /health` permanece público.
 - **Nomes fixos de containers (`docker-compose.prod.yml`):** `alocacao-redis`
   (serviço `redis`), `alocacao-api` (serviço `api`), `alocacao-worker` (serviço
   `worker`, serial) e `alocacao-sweeper` (serviço `sweeper`, processo varredor).
@@ -38,23 +45,48 @@ composição, com os valores padrão reais:
 
 | Variável | Lida em | Padrão no código | Padrão no compose / `.env.example` |
 |---|---|---|---|
-| `REDIS_URL` | `app/api/dependencies.py:6`, `app/worker/tasks.py:31`, `app/worker/sweeper.py:29` | `redis://localhost:6379/0` | `.env.example`: `redis://redis:6379` (nome do serviço no compose) |
-| `SWEEP_INTERVAL_SECONDS` | `app/worker/sweeper.py:30` | `30` (segundos) | `docker-compose.prod.yml:64` (`${SWEEP_INTERVAL_SECONDS:-30}`) |
-| `CP_SAT_NUM_SEARCH_WORKERS` | `app/solver/engine.py:141` | `4` | `docker-compose.prod.yml:48` e `.env.example`: `4` |
-| `CP_SAT_MAX_MEMORY_MB` | `app/solver/engine.py:146` | ausente (sem teto quando não definido) | `docker-compose.prod.yml:49` e `.env.example`: `3500` |
+| `REDIS_URL` | `app/api/dependencies.py:get_redis_url` (via `get_redis_connection` e `validate_runtime_config`), `app/worker/tasks.py` e `app/worker/sweeper.py` | `redis://localhost:6379/0` | `.env.example`: `redis://redis:6379` (nome do serviço no compose) |
+| `ALOCACAO_SOLVER_API_TOKEN` | `app/api/dependencies.py:get_solver_api_token` (consumida por `require_api_token` nas rotas operacionais), `app/worker/processor.py:_send_webhook` e `app/solver/callbacks.py:_send_progress_webhook` | ausente (`None`; rotas operacionais em fail-closed e webhooks sem cabeçalho com aviso) | `.env.example`: vazio (`ALOCACAO_SOLVER_API_TOKEN=`); nunca versionar valor secreto |
+| `SWEEP_INTERVAL_SECONDS` | `app/api/dependencies.py:get_sweep_interval_seconds` (consumida por `app/worker/sweeper.py:main`) | `30` (segundos) | `docker-compose.prod.yml:64` (`${SWEEP_INTERVAL_SECONDS:-30}`) e `.env.example`: `30` |
+| `CP_SAT_NUM_SEARCH_WORKERS` | `app/solver/engine.py` | `4` | `docker-compose.prod.yml:48` e `.env.example`: `4` |
+| `CP_SAT_MAX_MEMORY_MB` | `app/solver/engine.py` | ausente (sem teto quando não definido) | `docker-compose.prod.yml:49` e `.env.example`: `3500` |
 | `API_HOST_PORT` | Somente `docker-compose.prod.yml:21` (não lida pelo Python) | — | `docker-compose.prod.yml:21` (`${API_HOST_PORT:-8015}`) e `.env.example`: `8015` |
 | `WORKER_MEM_LIMIT` | Somente `docker-compose.prod.yml:45` (não lida pelo Python) | — | `docker-compose.prod.yml:45` e `.env.example`: `4g` |
 | `WORKER_MEMSWAP_LIMIT` | Somente `docker-compose.prod.yml:46` (não lida pelo Python) | — | `docker-compose.prod.yml:46` e `.env.example`: `4g` |
 
-- **Diferença de `REDIS_URL`:** o código assume `redis://localhost:6379/0`
-  quando a variável não está definida, enquanto `.env.example` fornece
-  `redis://redis:6379` para o ambiente de containers. Em containers o valor do
-  `.env` é obrigatório, pois `localhost` apontaria para o próprio container.
+- **Diferença de `REDIS_URL` (premissa de operação):** o código assume
+  `redis://localhost:6379/0` quando a variável não está definida, enquanto
+  `.env.example` fornece `redis://redis:6379` para o ambiente de containers. Em
+  containers o valor do `.env` é obrigatório, pois `localhost` apontaria para o
+  próprio container; a divergência é premissa de operação documentada e não
+  deve ser alterada sem revisão coordenada.
+- **`ALOCACAO_SOLVER_API_TOKEN`:** é lida dinamicamente a cada chamada por
+  `get_solver_api_token`. Sem valor configurado, `POST /api/v1/solve`,
+  `POST /api/v1/jobs/{job_id}/stop` e `GET /api/v1/jobs/{job_id}/result`
+  respondem `401` (fail-closed) e os webhooks são enviados sem o cabeçalho,
+  com aviso em português sem o segredo. `GET /health` não depende do token.
+  O boot não exige a variável; apenas `validate_runtime_config` valida
+  `REDIS_URL` e a disponibilidade do Redis.
 - **`SWEEP_INTERVAL_SECONDS`:** controla apenas o intervalo do processo
   varredor (`python -m app.worker.sweeper`) e não é lida pela API nem pelo
-  trabalhador RQ.
+  trabalhador RQ; valores inválidos ou não positivos caem no default `30`.
 - **Não há variável para `job_timeout`:** ele é calculado em código
   (`time_limit_seconds + 180`, Seção 7).
+
+### 1.2 Contrato de entrada e estados
+
+O contrato de entrada vigente é a versão `1.1.0`, com aceitação de payloads
+`1.0.0` e `1.1.0`, seis campos opcionais com default compatível
+(`meta.generated_at`, `meta.builder_class`, `groups[].nomdis`,
+`groups[].codtur`, `groups[].historical_adjustment_applied`,
+`groups[].historical_adjustment_metadata`) e política `extra="ignore"` nos
+schemas de entrada. `priority_weight` não pertence a `Config` nem é exigido do
+chamador; se enviado como campo extra, é ignorado. Os estados de saída são
+`optimal` e `feasible` (alocação completa), `stopped` (solução parcial com
+listas parciais, não erro), `infeasible` (listas vazias) e `error`
+(`SolveErrorResponse` com `status="error"`, `message` e `trace`). Atribuições
+parciais por horário não são exportadas; `suggestions` exigem validação humana
+no Laravel. Detalhes em `docs/API_CONTRACT.md`.
 
 ## 2. Mapa Canônico das Chaves na Memória Compartilhada
 
@@ -91,6 +123,8 @@ fluxo de produção são:
 `process_job` com `on_failure=on_job_failure` e retorna `202 Accepted`. No
 trabalhador:
 
+0. `validate_runtime_config` valida `REDIS_URL` e a conexão com o Redis antes
+   de abrir a conexão do job.
 1. O payload é validado por `SolveRequest` e convertido pelos helpers de
    `app/worker/processor.py` (formato de dias e referências falham aqui,
    assincronamente).
@@ -105,6 +139,14 @@ trabalhador:
    `result:{job_id}` e tenta o webhook de erro. O worker nunca "morre calado".
 6. O `finally` sinaliza a thread, apaga `job_alive`/`job_meta` e fecha a conexão.
 
+**Estados terminais:** `global_status` é `"stopped"` quando
+`callback.was_stopped` é verdadeiro; caso contrário usa o status do motor
+(`optimal`, `feasible` ou `infeasible`). `stopped` representa solução parcial
+com listas parciais e não erro; `infeasible` retorna `allocations`,
+`unassigned_groups` e `suggestions` vazias; falhas não tratadas e estados não
+mapeados do CP-SAT viram `SolveErrorResponse` (`status="error"`, `message` e
+`trace`). Atribuições parciais por horário não são exportadas.
+
 ## 4. Progresso e Interrupção Cooperativa (`app/solver/callbacks.py`)
 
 - **Progresso parcial:** `on_solution_callback` calcula
@@ -112,8 +154,10 @@ trabalhador:
   oitenta e cinco por cento**, grava `progress:job_{job_id}` (3600 s) e, quando
   há `progress_webhook_url`, abre uma thread daemon por notificação com timeout
   de **3 s**.
-- **Marco de 100%:** gravado apenas no Redis por `process_job` ao final
-  (`app/worker/tasks.py:199-205`), sem webhook de progresso.
+- **Marco de 100%:** gravado apenas no Redis por `process_job` ao final, com
+  TTL de 3600 s e sem webhook de progresso; a mensagem terminal em português é
+  diferenciada por status (`optimal`, `feasible`, `stopped`, `infeasible`) por
+  `app/worker/processor.py:_terminal_progress_message`.
 - **Parada em melhor esforço:** `_check_stop` consulta `stop_job:{job_id}`
   somente quando o solucionador encontra uma nova solução intermediária; ao
   detectar o sinal, marca `was_stopped` e chama `self.StopSearch()`. A rota de
@@ -134,6 +178,13 @@ retentativas:
 - **Progresso:** `app/solver/callbacks.py:_send_progress_webhook` usa
   `httpx.post(..., timeout=3.0)` em thread paralela, na faixa de 15% a 85%;
   falhas são silenciosas no fluxo do CP-SAT.
+- **Autenticação nos webhooks (`X-Webhook-Token`):** todos os webhooks de
+  saída (progresso, resultado, erro, falha `on_job_failure` e órfãos
+  notificados pelo varredor) enviam o cabeçalho `X-Webhook-Token` com o valor
+  de `ALOCACAO_SOLVER_API_TOKEN` lido dinamicamente a cada chamada. Quando o
+  token está ausente, nenhum cabeçalho é enviado e é registrado aviso em
+  português sem o segredo. O corpo de resposta de erro HTTP é truncado em até
+  200 caracteres e ocorrências do token são substituídas por `[REDIGIDO]`.
 - **Egress sem allowlist (vetor SSRF):** o trabalhador, o varredor e o callback
   disparam requisições **diretamente para os endereços informados no payload,
   sem lista interna de restrição de destinos no código** e sem validação de
@@ -157,7 +208,8 @@ retentativas:
 - **Três escritores de `result:{job_id}`:** (1) `app/worker/tasks.py` no caminho
   de sucesso, (2) `app/worker/tasks.py` no `except` de falha geral (e também em
   `on_job_failure`, o callback de falha da fila) e (3) `app/worker/sweeper.py` no
-  tratamento do órfão.
+  tratamento do órfão. Em todos os caminhos a persistência em Redis ocorre
+  antes da tentativa de webhook.
 - **Verificação não atômica:** tanto `on_job_failure` (`exists` antes de gravar)
   quanto o varredor (`exists` antes de tratar o órfão) checam a existência prévia
   de resultado, mas a checagem e a escrita são operações separadas. Não há
@@ -183,17 +235,26 @@ retentativas:
   limite de 4 GB para que o CP-SAT encerre de forma controlada (retornando
   `FEASIBLE`) antes do OOM killer matar o container.
 
-## 8. Saúde e Configuração da Memória Compartilhada
+## 8. Saúde, Configuração e Boot
 
-- **Rota de saúde estática:** `GET /health` (`app/api/routes.py:health_check`)
-  retorna sempre `{"status": "ok"}`. Ela **não testa a conexão com o Redis** nem
-  o estado da fila; um Redis indisponível não altera a resposta.
-- **Valor padrão divergente:** `app/api/dependencies.py:6`,
-  `app/worker/tasks.py:31` e `app/worker/sweeper.py:29` usam
-  `REDIS_URL` com default `redis://localhost:6379/0`, enquanto `.env.example`
-  define `redis://redis:6379` (nome do serviço no compose). Em containers, o
-  valor do `.env` é obrigatório.
-- **Persistência:** o Redis usa o volume nomeado `redis_data`, sem política
+- **Rota de saúde pública:** `GET /health` (`app/api/routes.py:health_check`)
+  não exige `X-Webhook-Token` e retorna sempre `{"status": "ok"}`. Ela **não
+  testa a conexão com o Redis** nem o estado da fila; um Redis indisponível não
+  altera a resposta.
+- **Validação no boot:** `app/api/dependencies.py:validate_runtime_config`
+  rejeita `REDIS_URL` vazia ou inutilizável e tenta `PING` no Redis com
+  mensagens em português sem segredo; é chamada no `lifespan` da API
+  (`app/api/routes.py`), no início de `app/worker/tasks.py:process_job` e no
+  início de `app/worker/sweeper.py:main`. Falha de configuração ou de conexão
+  no boot interrompe a inicialização da API/trabalhador/varredor.
+- **Valor padrão divergente (premissa de operação):**
+  `app/api/dependencies.py:get_redis_url`, `app/worker/tasks.py` e
+  `app/worker/sweeper.py` usam `REDIS_URL` com default
+  `redis://localhost:6379/0`, enquanto `.env.example` define
+  `redis://redis:6379` (nome do serviço no compose). Em containers, o valor do
+  `.env` é obrigatório.
+- **Persistência:** o Redis usa a imagem própria `redis:7-alpine` (não
+  construída pelo `Dockerfile`) e o volume nomeado `redis_data`, sem política
   explícita de teto de memória; a persistência é a padrão da imagem.
 
 ## 9. Retenção, Calibração Local e Pendências Externas
@@ -244,22 +305,36 @@ docker logs alocacao-worker --tail 200
   Por isso deve haver **restrição de acesso** aos logs dos containers, e a pilha
   técnica contida no contrato de erro **não deve ser exibida** diretamente ao
   usuário final. O Laravel é quem decide o que expor.
-- **Baseline da suíte:** 99 testes aprovados (`poetry run pytest`) e
-  `poetry run ruff check .` limpo no commit auditado. O script de calibração
-  (`optuna`) não é exercitado pela imagem de produção.
+- **Baseline da suíte:** **154 testes aprovados** (`poetry run pytest`) com
+  simuladores em memória (`fakeredis`/`respx`); `poetry run ruff check .`,
+  `poetry run ruff format --check .` e `poetry check --lock` limpos no estado
+  executado após o lote. O script de calibração (`optuna`) não é exercitado
+  pela imagem de produção.
 
 ## 11. Segurança e Fronteira de Confiança
 
-- **Rede interna privada obrigatória:** o serviço não possui autenticação
-  nativa, autorização por posse de job, allowlist de webhooks nem rate limit.
-  Deve operar **exclusivamente em rede interna privada**, protegido por
-  **firewall** e regras de bloqueio de borda, vedada a exposição pública direta
-  das portas.
+- **Autenticação bilateral por token compartilhado (`X-Webhook-Token`):** as
+  rotas operacionais `POST /api/v1/solve`,
+  `POST /api/v1/jobs/{job_id}/stop` e `GET /api/v1/jobs/{job_id}/result`
+  dependem de `app/api/dependencies.py:require_api_token`, que exige o
+  cabeçalho `X-Webhook-Token` igual a `ALOCACAO_SOLVER_API_TOKEN`; ausente ou
+  inválido responde `401` sem enfileirar job, gravar sinal de parada ou
+  retornar resultado, e a variável não configurada recusa a operação em modo
+  fail-closed. Os webhooks de saída enviam o mesmo cabeçalho quando
+  `ALOCACAO_SOLVER_API_TOKEN` está configurado. `GET /health` é público e
+  retorna `{"status":"ok"}`.
+- **Rede interna privada como defesa adicional:** o serviço ainda não possui
+  autorização por posse de job, allowlist de webhooks nem rate limit. Deve
+  operar **exclusivamente em rede interna privada**, protegido por **firewall**
+  e regras de bloqueio de borda, vedada a exposição pública direta das portas.
+  Esse isolamento é defesa adicional e **não substitui** o token
+  `X-Webhook-Token` (`RGN-010`, `RRS-001`).
 - **Egress:** a saída dos containers deve ser restrita ao servidor da aplicação
   principal; sem isso, o destino arbitrário de webhook vira vetor SSRF.
-- **Sem senha no Redis:** a instância `redis:7-alpine` não define `requirepass`;
-  a memória compartilhada roda **sem senha/sem autenticação**, aceitável apenas
-  sob isolamento de rede de containers (`RRS-001`).
+- **Sem senha no Redis:** a instância `redis:7-alpine` (imagem própria, não
+  construída pelo `Dockerfile`) não define `requirepass`; a memória
+  compartilhada roda **sem senha/sem autenticação**, aceitável apenas sob
+  isolamento de rede de containers (`RRS-001`).
 - **Sem usuário restrito:** os containers da API, do worker e do varredor são
   construídos a partir do mesmo `Dockerfile`, que **não declara `USER`** e
   portanto executam como **root** — a mitigação é o isolamento da rede, não o
@@ -270,10 +345,12 @@ docker logs alocacao-worker --tail 200
   interna privada (`INV-004`, `DOS-018`), com firewall/bloqueio de borda.
 - **Idioma:** todas as mensagens — HTTP, webhooks, logs e erros — são emitidas
   exclusivamente em língua portuguesa.
-- **Risco residual:** ausência de autenticação/allowlist (`RRS-001`) e entrega
-  única com escrita terminal sem trava atômica (`RRS-002`) são riscos
-  formalmente aceitos sob a operação em rede privada e a rota de resgate de 24
-  horas.
+- **Risco residual:** a ausência de autorização por posse de job e de allowlist
+  de webhooks (`RRS-001`) permanece como risco formalmente aceito sob a
+  operação exclusiva em rede privada isolada por firewall, mantida como defesa
+  adicional e não como substituto do token; a entrega única com escrita
+  terminal sem trava atômica (`RRS-002`) permanece mitigada pela rota de resgate
+  de 24 horas.
 
 ## 12. Dependências Fixadas e Baseline Executável
 
@@ -323,30 +400,32 @@ Varredura SCA de referência (pré-scan) registrou advisories em pacotes
   aceito** em `RRS-004`, a ser tratado em ciclo de atualização de dependências.
   O pipeline atual **não executa gate de CVE/SCA** (Seção 12.3).
 
-### 12.3 Baseline executável e lacunas de cobertura
+### 12.3 Baseline executável, gates e lacunas de cobertura
 
-- **Suíte verde:** `poetry run pytest` → **99 testes aprovados** (exit code 0),
+- **Suíte verde:** `poetry run pytest` → **154 testes aprovados** (exit code 0),
   com simuladores em memória — `fakeredis` substitui o Redis e `respx` intercepta
   as chamadas HTTP externas; nenhum serviço real é exigido. O motor matemático
   real (OR-Tools CP-SAT) é exercitado pela suíte; o trabalhador é executado de
-  forma síncrona nos testes.
-- **Lint:** `poetry run ruff check .` limpo (exit code 0).
-- **Formatação (estado real):** `poetry run ruff format --check .` **não passa**
-  — `app/worker/sweeper.py` seria reformatado (1 arquivo). A formatação **não é
-  gate de CI** (`ci.yml` roda apenas `ruff check` e `pytest`); o baseline verde
-  é lint + testes.
-- **Pipeline (`ci.yml`):** job `quality-and-tests` executa `pip install poetry`,
+  forma síncrona nos testes. A verificação completa do lote em container é
+  `docker compose -f docker-compose.test.yml run --rm -T --build test`.
+- **Lint e formatação:** `poetry run ruff check .` limpo e
+  `poetry run ruff format --check .` limpo (todos os arquivos formatados);
+  `poetry check --lock` consistente (exit code 0).
+- **Pipeline (`ci.yml`):** job `quality-and-tests` executa
   `poetry install --no-root`, `poetry run ruff check .` e `poetry run pytest`;
-  job `docker-build` apenas constrói a imagem (sem push).
-- **Três lacunas de cobertura de testes automatizados (`DTC-002`):**
-  1. **Processo varredor de órfãos** (`python -m app.worker.sweeper`) — sem teste
-     automatizado do ciclo real de varredura.
-  2. **Sinal de vida / heartbeat** (`job_alive`, `_start_heartbeat`) — sem teste
-     automatizado da renovação e expiração.
-  3. **Falha não capturada da fila** (`on_job_failure`) — sem teste automatizado
-     do callback de falha do RQ.
-  Essas lacunas são risco residual aceito em `RRS-004`, registrado aqui de forma
-  transparente.
+  job `docker-build` apenas constrói a imagem (sem push). Formatação e
+  `poetry check --lock` constam como comandos de verificação local do lote.
+- **Cobertura atual (`DTC-002`, `CTN-012`):** configuração centralizada e
+  validação de boot (API, worker e varredor), autenticação `X-Webhook-Token` e
+  fail-closed nas rotas operacionais com `/health` público, propagação do token
+  nos webhooks (incluindo `on_job_failure`), contrato de entrada `1.1.0` com
+  campos opcionais e `extra="ignore"`, semântica de estados terminais e estado
+  desconhecido do CP-SAT.
+- **Lacunas de cobertura remanescentes:** ainda não há teste automatizado
+  dedicado do ciclo completo do varredor de órfãos (`_sweep_once` e
+  `_handle_orphan`) nem da expiração do heartbeat (`job_alive`); a cobertura
+  atual do varredor limita-se à validação de configuração e ao intervalo de
+  `main`. Essas lacunas são registradas de forma transparente.
 
 ## 13. Implantação e Reversão Manual
 
@@ -360,20 +439,25 @@ stateless; `poetry.lock` é a única fonte de versões).
    ```bash
    git fetch --tags && git checkout <tag-ou-commit>
    ```
-2. Garanta o arquivo de variáveis local (`.env`) com `REDIS_URL`, `API_HOST_PORT`
-   e o envelope de memória (Seção 1.1). Na primeira implantação:
+2. Garanta o arquivo de variáveis local (`.env`) com `REDIS_URL`,
+   `ALOCACAO_SOLVER_API_TOKEN` (vazio no `.env.example`; defina o segredo apenas
+   no servidor), `SWEEP_INTERVAL_SECONDS`, `API_HOST_PORT` e o envelope de memória
+   (Seção 1.1). Na primeira implantação:
    ```bash
    cp .env.example .env
    ```
-3. Reconstrua e suba os containers a partir do compose produtivo, que reconstrói
-   `api`, `worker`, `sweeper` e `redis` a partir do `Dockerfile` de **estágio
-   único**:
+3. Reconstrua e suba os containers a partir do compose produtivo: `api`,
+   `worker` e `sweeper` são construídos a partir do `Dockerfile` de **estágio
+   único**; o `redis` usa a imagem própria `redis:7-alpine` e **não é
+   reconstruído pelo `Dockerfile`**:
    ```bash
    docker compose -f docker-compose.prod.yml up -d --build
    ```
 4. Valide: `docker compose -f docker-compose.prod.yml ps`, os logs dos quatro
-   serviços (Seção 10) e a rota estática `GET /health`. A API fica exposta na
-   porta do host definida por `API_HOST_PORT` (padrão `8015`).
+   serviços (Seção 10), a inicialização sem erro de `validate_runtime_config`
+   (conexão com o Redis validada no boot) e a rota pública `GET /health`
+   retornando `{"status":"ok"}`. A API fica exposta na porta do host definida por
+   `API_HOST_PORT` (padrão `8015`).
 
 ### 13.2 Reversão (manual, por controle de versão)
 
@@ -390,3 +474,43 @@ docker compose -f docker-compose.prod.yml up -d --build
   (Seção 2), não há script de limpeza a reverter.
 - **Sem migração de dados:** por ser stateless, reverter o código não exige
   migração de schema nem operação de banco.
+
+## 14. Ordem de implantação (rollout) e rollback
+
+A autenticação por `X-Webhook-Token` é bilateral: o solver exige o cabeçalho
+nas rotas operacionais e envia o cabeçalho nos webhooks, enquanto o Laravel
+precisa enviar e validar o mesmo token. A implantação deve seguir a ordem exata
+de quatro passos abaixo, mantendo o serviço em rede interna privada como defesa
+adicional:
+
+1. **Laravel envia `X-Webhook-Token` nas chamadas ao solver:** o monólito passa a
+   incluir o cabeçalho `X-Webhook-Token` igual a `ALOCACAO_SOLVER_API_TOKEN` em
+   `POST /api/v1/solve`, `POST /api/v1/jobs/{job_id}/stop` e
+   `GET /api/v1/jobs/{job_id}/result`. Nesta etapa o solver ainda aceita
+   requisições sem o cabeçalho.
+2. **Solver exige o token na entrada:** ativa-se a exigência do cabeçalho
+   `X-Webhook-Token` nas rotas operacionais, respondendo `401` para ausente ou
+   inválido (sobretudo em `POST /api/v1/solve`). `GET /health` permanece público.
+3. **Solver envia `X-Webhook-Token` nos webhooks:** os webhooks de progresso,
+   resultado e erro passam a incluir o cabeçalho configurado por
+   `ALOCACAO_SOLVER_API_TOKEN`.
+4. **Laravel ativa a validação nos três controladores:** o monólito passa a
+   validar o cabeçalho `X-Webhook-Token` nos controladores dos webhooks de
+   resultado, progresso e erro.
+
+**Regra de rollback compatível com o estado do Laravel:** o rollback deve
+seguir a ordem inversa do passo corrente e declarar o estado do Laravel (se ele
+já envia o cabeçalho e se já valida os três controladores):
+
+- **Reverter a etapa de envio do token nos webhooks após o passo 4 corta os
+  webhooks:** com o Laravel já validando o cabeçalho nos três controladores,
+  deixar o solver de enviar `X-Webhook-Token` faz as notificações serem
+  rejeitadas.
+- **Antecipar a etapa de exigência do token na entrada antes do passo 1 trava
+  todo `POST /api/v1/solve`:** se o solver passa a responder `401` enquanto o
+  Laravel ainda não envia o cabeçalho, todas as submissões são recusadas.
+- **Mitigação transitória:** a rota de resgate
+  `GET /api/v1/jobs/{job_id}/result` permanece disponível (por 24 horas de TTL
+  de `result:{job_id}`) para recuperar resultados enquanto a coordenação
+  bilateral é restabelecida; ela também exige `X-Webhook-Token` no passo 2 em
+  diante.

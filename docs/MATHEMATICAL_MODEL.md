@@ -228,6 +228,11 @@ contrato da API (`app/worker/processor.py:_build_solve_response`):
 *   **Turma parcialmente sem sala** ou **totalmente sem sala**: o `group_id`
     entra em `unassigned_groups` e não gera `suggestions`.
 
+O motor não exporta atribuições parciais por horário: horários sem sala não
+viram `suggestions` nem `allocations`, e `suggestions` só existem para turmas
+com todos os horários atendidos em salas distintas (validação humana no
+Laravel).
+
 O status do resultado mapeia `OPTIMAL` → `optimal`, `FEASIBLE` → `feasible` e
 `INFEASIBLE` → `infeasible`; qualquer outro estado levanta `SolverException`.
 

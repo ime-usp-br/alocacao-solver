@@ -91,7 +91,8 @@ Para aprofundar no funcionamento interno, consulte a pasta `docs/`:
 
 ## 🔐 Fronteira de Confiança, Privacidade e Idioma
 
-- **Sem autenticação nativa:** as rotas não implementam autenticação, autorização por posse de job nem lista interna de destinos de notificação. Por isso o serviço deve operar **exclusivamente em rede interna privada**, protegido por firewall e regras de bloqueio de borda que vedem a exposição pública direta de suas portas. O compose de produção publica `${API_HOST_PORT:-8015}:8000` no host, o que só é aceitável sob essa diretriz de isolamento.
+- **Autenticação bilateral por token compartilhado (`X-Webhook-Token`):** as rotas operacionais `POST /api/v1/solve`, `POST /api/v1/jobs/{job_id}/stop` e `GET /api/v1/jobs/{job_id}/result` exigem o cabeçalho `X-Webhook-Token` igual ao valor de `ALOCACAO_SOLVER_API_TOKEN` (`app/api/dependencies.py:require_api_token`). Token ausente ou inválido responde `401` sem enfileirar job, gravar sinal de parada ou retornar resultado; se a variável não estiver configurada, as rotas operacionais recusam a operação em modo fail-closed. Nos webhooks de saída (progresso, resultado e erro), o solver envia o mesmo `X-Webhook-Token` configurado por `ALOCACAO_SOLVER_API_TOKEN`. `GET /health` permanece público e retorna `{"status":"ok"}`. Não há autorização por posse de job nem allowlist interna de destinos de notificação.
+- **Rede privada como defesa adicional:** o serviço deve operar **exclusivamente em rede interna privada**, protegido por firewall e regras de bloqueio de borda que vedem a exposição pública direta de suas portas. Esse isolamento é defesa adicional e **não substitui** o token `X-Webhook-Token`. O compose de produção publica `${API_HOST_PORT:-8015}:8000` no host, o que só é aceitável sob essa diretriz de isolamento.
 - **Executor efêmero e sem dados pessoais:** o serviço atua como executor matemático efêmero sobre identificadores institucionais e contagens agregadas de demanda. Ele não trata dados pessoais de pessoas naturais e não realiza guarda de histórico por período letivo; a responsabilidade pela guarda histórica por semestre é do monólito Laravel. Resultados e metadados no Redis expiram automaticamente e não existe rotina de expurgo manual sob demanda.
 - **Idioma fixo:** todas as mensagens emitidas pelo serviço — respostas HTTP, webhooks, logs e erros — são emitidas **exclusivamente em língua portuguesa**.
 
@@ -116,7 +117,7 @@ Para aprofundar no funcionamento interno, consulte a pasta `docs/`:
    cp .env.example .env
    ```
 
-3. Suba a infraestrutura completa (FastAPI, Worker RQ e Redis) com *bind mount* e *hot reload*:
+3. Suba a infraestrutura completa (FastAPI, Worker RQ e Redis). O *bind mount* reflete o código nos containers; a API usa `--reload` do Uvicorn, mas o worker RQ (`rq worker`) não possui *hot reload* e precisa ser reiniciado após alterações no código:
    ```bash
    docker compose up -d --build
    ```
@@ -136,7 +137,7 @@ O compose de produção difere do de desenvolvimento: imagem sem *bind mount* (c
    docker compose -f docker-compose.prod.yml up -d --build
    ```
 
-2. A API fica exposta na porta definida por `API_HOST_PORT` (padrão `8015` em homologação). Acesse o Swagger em:
+2. A API fica exposta na porta definida por `API_HOST_PORT` (padrão `8015`). Acesse o Swagger em:
    - **http://<host>:${API_HOST_PORT}/docs**
 
 3. **Tuning de memória (importante):** O CP-SAT pode consumir muita RAM na busca e ser morto pelo *OOM killer* do kernel (`Work-horse terminated unexpectedly`). Ajuste no `.env` os limites abaixo — `CP_SAT_MAX_MEMORY_MB` deve ser **menor** que `WORKER_MEM_LIMIT`:
@@ -160,8 +161,9 @@ Todas as variáveis lidas pelo código e pelos arquivos de composição:
 
 | Variável | Lida por | Padrão no código | Padrão em `.env.example` |
 |---|---|---|---|
-| `REDIS_URL` | `app/api/dependencies.py`, `app/worker/tasks.py`, `app/worker/sweeper.py` | `redis://localhost:6379/0` | `redis://redis:6379` |
-| `SWEEP_INTERVAL_SECONDS` | `app/worker/sweeper.py` | `30` | `30` (via compose) |
+| `REDIS_URL` | `app/api/dependencies.py:get_redis_url` (usada por `get_redis_connection`, `app/worker/tasks.py` e `app/worker/sweeper.py`) | `redis://localhost:6379/0` | `redis://redis:6379` |
+| `ALOCACAO_SOLVER_API_TOKEN` | `app/api/dependencies.py:get_solver_api_token` (via `require_api_token`), `app/worker/processor.py:_send_webhook`, `app/solver/callbacks.py:_send_progress_webhook` | ausente (`None`; rotas operacionais em fail-closed) | vazio (`ALOCACAO_SOLVER_API_TOKEN=`) |
+| `SWEEP_INTERVAL_SECONDS` | `app/api/dependencies.py:get_sweep_interval_seconds` (usada por `app/worker/sweeper.py:main`) | `30` | `30` |
 | `CP_SAT_NUM_SEARCH_WORKERS` | `app/solver/engine.py` | `4` | `4` |
 | `CP_SAT_MAX_MEMORY_MB` | `app/solver/engine.py` | ausente (sem teto) | `3500` |
 | `API_HOST_PORT` | `docker-compose.prod.yml` | — | `8015` |
@@ -170,7 +172,23 @@ Todas as variáveis lidas pelo código e pelos arquivos de composição:
 
 O código assume `redis://localhost:6379/0` quando `REDIS_URL` está ausente,
 enquanto o `.env.example` fornece `redis://redis:6379` (nome do serviço no
-compose). Detalhes e valores de referência em `docs/INFRA_AND_WORKER.md`.
+compose). Em containers, o valor do `.env` é obrigatório; essa divergência é
+premissa de operação documentada e não deve ser alterada sem revisão coordenada.
+`ALOCACAO_SOLVER_API_TOKEN` não possui valor secreto versionado: o
+`.env.example` traz a variável vazia e o segredo deve ser definido apenas no
+ambiente de produção. Detalhes e valores de referência em
+`docs/INFRA_AND_WORKER.md`.
+
+**Contrato vigente `1.1.0`:** o schema aceita payloads `1.0.0` e `1.1.0`, com
+campos opcionais `meta.generated_at`, `meta.builder_class`, `groups[].nomdis`,
+`groups[].codtur`, `groups[].historical_adjustment_applied` e
+`groups[].historical_adjustment_metadata`, e política `extra="ignore"` nos
+schemas de entrada. `priority_weight` não existe em `Config`; se enviado como
+campo extra, é ignorado. Nos estados de `SolveResponse`, `optimal` e `feasible`
+entregam alocação completa, `stopped` representa solução parcial (listas
+parciais, não erro) e `infeasible` retorna listas vazias; atribuições parciais
+por horário não são exportadas e `suggestions` exigem validação humana no
+Laravel. Detalhes em `docs/API_CONTRACT.md`.
 
 ### Implantação e Reversão Manual
 
@@ -185,7 +203,9 @@ docker compose -f docker-compose.prod.yml up -d --build
 
 A reversão é manual, por controle de versão: retorne ao commit/tag anterior e
 reconstrua os containers. O volume `redis_data` é preservado e não há migração
-de banco (serviço stateless).
+de banco (serviço stateless). Mudanças na autenticação `X-Webhook-Token` seguem
+a ordem de implantação e as regras de rollback dependentes do estado do Laravel
+descritas em `docs/INFRA_AND_WORKER.md`.
 
 ```bash
 git checkout <commit-ou-tag-anterior>
