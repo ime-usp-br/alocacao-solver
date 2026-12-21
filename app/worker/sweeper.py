@@ -18,16 +18,17 @@ from __future__ import annotations
 
 import json
 import logging
-import os
 import time
 
 import redis
 
+from app.api.dependencies import (
+    get_redis_url,
+    get_sweep_interval_seconds,
+    validate_runtime_config,
+)
 from app.api.schemas import SolveErrorResponse
 from app.worker.processor import _save_result_to_redis, _send_webhook
-
-REDIS_URL = os.getenv("REDIS_URL", "redis://localhost:6379/0")
-SWEEP_INTERVAL_SECONDS = int(os.getenv("SWEEP_INTERVAL_SECONDS", "30"))
 
 logger = logging.getLogger(__name__)
 
@@ -114,9 +115,11 @@ def main() -> None:
         level=logging.INFO,
         format="%(asctime)s sweeper: %(levelname)s %(message)s",
     )
-    logger.info("Sweeper iniciado (intervalo=%ss).", SWEEP_INTERVAL_SECONDS)
+    validate_runtime_config()
+    sweep_interval_seconds = get_sweep_interval_seconds()
+    logger.info("Sweeper iniciado (intervalo=%ss).", sweep_interval_seconds)
 
-    redis_conn = redis.from_url(REDIS_URL)
+    redis_conn = redis.from_url(get_redis_url())
 
     while True:
         try:
@@ -126,7 +129,7 @@ def main() -> None:
         except Exception:
             logger.exception("Sweeper: erro no ciclo de varredura.")
 
-        time.sleep(SWEEP_INTERVAL_SECONDS)
+        time.sleep(sweep_interval_seconds)
 
 
 if __name__ == "__main__":

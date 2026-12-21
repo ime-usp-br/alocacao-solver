@@ -12,6 +12,10 @@ import httpx
 import redis
 from rq.job import Job
 
+from app.api.dependencies import (
+    get_redis_url,
+    validate_runtime_config,
+)
 from app.api.schemas import (
     SolveErrorResponse,
     SolveRequest,
@@ -27,8 +31,6 @@ from app.worker.processor import (
     _to_internal_rooms,
     _to_internal_timeslots,
 )
-
-REDIS_URL = __import__("os").getenv("REDIS_URL", "redis://localhost:6379/0")
 
 # TTL do heartbeat: se o work-horse morrer (SIGKILL/OOM), a chave expira
 # neste prazo e o sweeper detecta o job órfão.
@@ -112,7 +114,7 @@ def on_job_failure(job: Job, exc_string: str) -> None:
     ``process_job`` ou pelo sweeper), não faz nada.
     """
     job_id = job.id
-    redis_conn = redis.from_url(REDIS_URL)
+    redis_conn = redis.from_url(get_redis_url())
 
     try:
         if redis_conn.exists(f"result:{job_id}"):
@@ -152,8 +154,9 @@ def process_job(job_data: dict[str, Any]) -> None:
     Entrypoint do RQ Worker. Executa o solver unificado,
     envia webhook e persiste no Redis.
     """
+    validate_runtime_config()
     job_id = job_data.get("job_id", "unknown")
-    redis_conn = redis.from_url(REDIS_URL)
+    redis_conn = redis.from_url(get_redis_url())
     stop_event = threading.Event()
 
     try:
