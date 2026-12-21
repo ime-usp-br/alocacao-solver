@@ -295,3 +295,49 @@ class TestStopAwareCallback:
             cb._send_progress_webhook({"progress": 20.0})
 
         assert "segredo-rede-progresso" not in caplog.text
+
+    def test_progress_webhook_request_error_is_suppressed_without_secret(
+        self,
+        fake_redis: MagicMock,
+        caplog: pytest.LogCaptureFixture,
+        monkeypatch: pytest.MonkeyPatch,
+    ) -> None:
+        secret = "segredo-timeout-progresso"
+        monkeypatch.setenv("ALOCACAO_SOLVER_API_TOKEN", secret)
+        caplog.set_level(logging.WARNING)
+        cb = self._make_callback(fake_redis)
+
+        with patch(
+            "app.solver.callbacks.httpx.post",
+            side_effect=httpx.ConnectTimeout("Timeout"),
+        ) as mock_post:
+            cb._send_progress_webhook({"progress": 20.0})
+
+        mock_post.assert_called_once()
+        assert mock_post.call_args.kwargs["timeout"] == 3.0
+        assert mock_post.call_args.kwargs["headers"] == {"X-Webhook-Token": secret}
+        assert secret not in caplog.text
+
+    def test_progress_webhook_http_error_body_with_secret_not_logged(
+        self,
+        fake_redis: MagicMock,
+        caplog: pytest.LogCaptureFixture,
+        monkeypatch: pytest.MonkeyPatch,
+    ) -> None:
+        secret = "segredo-corpo-progresso"
+        monkeypatch.setenv("ALOCACAO_SOLVER_API_TOKEN", secret)
+        caplog.set_level(logging.WARNING)
+        cb = self._make_callback(fake_redis)
+        fake_response = MagicMock()
+        fake_response.status_code = 500
+        fake_response.text = f"erro {secret} " + ("x" * 400)
+
+        with patch(
+            "app.solver.callbacks.httpx.post", return_value=fake_response
+        ) as mock_post:
+            cb._send_progress_webhook({"progress": 20.0})
+
+        mock_post.assert_called_once()
+        assert mock_post.call_args.kwargs["timeout"] == 3.0
+        assert "Webhook de progresso retornou 500" in caplog.text
+        assert secret not in caplog.text

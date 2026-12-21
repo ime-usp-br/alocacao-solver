@@ -193,6 +193,38 @@ class TestSendWebhook:
             assert "Webhook retornou HTTP 500" in caplog.text
             assert "Internal Server Error" in caplog.text
 
+    def test_send_webhook_http_error_sanitizes_token(
+        self, caplog: pytest.LogCaptureFixture, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        secret = "segredo-eco-solicitado"
+        monkeypatch.setenv("ALOCACAO_SOLVER_API_TOKEN", secret)
+        caplog.set_level(logging.WARNING)
+        body = f"falha com token {secret} " + ("y" * 400)
+        mock_response = MagicMock()
+        mock_response.status_code = 500
+        mock_response.text = body
+        mock_response.raise_for_status.side_effect = httpx.HTTPStatusError(
+            "Server error",
+            request=MagicMock(),
+            response=mock_response,
+        )
+
+        with patch("httpx.Client") as mock_client_class:
+            mock_client = MagicMock()
+            mock_client_class.return_value.__enter__.return_value = mock_client
+            mock_client.post.return_value = mock_response
+
+            _send_webhook(WEBHOOK_URL, {"status": "optimal"})
+
+        assert "Webhook retornou HTTP 500" in caplog.text
+        assert secret not in caplog.text
+        assert "[REDIGIDO]" in caplog.text
+        expected_body = body.replace(secret, "[REDIGIDO]")[:200]
+        assert expected_body in caplog.text
+        message = caplog.records[0].getMessage()
+        prefix = f"Webhook retornou HTTP 500 para {WEBHOOK_URL}: "
+        assert len(message) <= len(prefix) + 200
+
     def test_send_webhook_http_error_truncates_and_redacts_token(
         self, caplog: pytest.LogCaptureFixture, monkeypatch: pytest.MonkeyPatch
     ) -> None:
@@ -321,6 +353,124 @@ class TestProcessJobWebhook:
                         process_job(payload)
 
         assert call_order == ["redis", "webhook"]
+
+    def test_process_job_without_token_omits_header_and_warns(
+        self,
+        caplog: pytest.LogCaptureFixture,
+        monkeypatch: pytest.MonkeyPatch,
+    ) -> None:
+        monkeypatch.delenv("ALOCACAO_SOLVER_API_TOKEN", raising=False)
+        caplog.set_level(logging.WARNING)
+        fake_redis = fakeredis.FakeRedis()
+        payload = _make_valid_payload("test-no-token-job")
+        solver_result = SolverResult(
+            status="optimal",
+            solve_time_seconds=1.0,
+            objective_value=100.0,
+            allocations=[(101, 1)],
+            unassigned_groups=[],
+            suggestions=[],
+            solutions_found=1,
+        )
+        mock_response = MagicMock()
+        mock_response.status_code = 200
+        mock_response.raise_for_status.return_value = None
+
+        with patch("app.worker.tasks.redis.from_url", return_value=fake_redis):
+            with patch("app.worker.tasks.run_solver", return_value=solver_result):
+                with patch("httpx.Client") as mock_client_class:
+                    mock_client = MagicMock()
+                    mock_client_class.return_value.__enter__.return_value = mock_client
+                    mock_client.post.return_value = mock_response
+
+                    process_job(payload)
+
+                    mock_client.post.assert_called_once()
+                    assert "headers" not in mock_client.post.call_args.kwargs
+                    assert "ALOCACAO_SOLVER_API_TOKEN não configurada" in caplog.text
+                    assert "X-Webhook-Token" in caplog.text
+                    raw = fake_redis.get("result:test-no-token-job")
+                    assert raw is not None
+                    assert json.loads(raw)["status"] == "optimal"
+
+    def test_process_job_network_failure_is_isolated_without_secret(
+        self,
+        caplog: pytest.LogCaptureFixture,
+        monkeypatch: pytest.MonkeyPatch,
+    ) -> None:
+        secret = "segredo-rede-processo"
+        monkeypatch.setenv("ALOCACAO_SOLVER_API_TOKEN", secret)
+        caplog.set_level(logging.WARNING)
+        fake_redis = fakeredis.FakeRedis()
+        payload = _make_valid_payload("test-network-process-job")
+        solver_result = SolverResult(
+            status="optimal",
+            solve_time_seconds=1.0,
+            objective_value=100.0,
+            allocations=[(101, 1)],
+            unassigned_groups=[],
+            suggestions=[],
+            solutions_found=1,
+        )
+
+        with patch("app.worker.tasks.redis.from_url", return_value=fake_redis):
+            with patch("app.worker.tasks.run_solver", return_value=solver_result):
+                with patch("httpx.Client") as mock_client_class:
+                    mock_client = MagicMock()
+                    mock_client_class.return_value.__enter__.return_value = mock_client
+                    mock_client.post.side_effect = httpx.ConnectTimeout("Timeout")
+
+                    process_job(payload)
+
+                    assert "Falha de rede ao enviar webhook" in caplog.text
+                    assert secret not in caplog.text
+                    raw = fake_redis.get("result:test-network-process-job")
+                    assert raw is not None
+                    assert json.loads(raw)["status"] == "optimal"
+
+    def test_process_job_http_error_is_isolated_without_secret(
+        self,
+        caplog: pytest.LogCaptureFixture,
+        monkeypatch: pytest.MonkeyPatch,
+    ) -> None:
+        secret = "segredo-http-processo"
+        monkeypatch.setenv("ALOCACAO_SOLVER_API_TOKEN", secret)
+        caplog.set_level(logging.WARNING)
+        fake_redis = fakeredis.FakeRedis()
+        payload = _make_valid_payload("test-http-process-job")
+        solver_result = SolverResult(
+            status="optimal",
+            solve_time_seconds=1.0,
+            objective_value=100.0,
+            allocations=[(101, 1)],
+            unassigned_groups=[],
+            suggestions=[],
+            solutions_found=1,
+        )
+        mock_response = MagicMock()
+        mock_response.status_code = 500
+        mock_response.text = f"corpo de erro contendo {secret} " + ("z" * 400)
+        mock_response.raise_for_status.side_effect = httpx.HTTPStatusError(
+            "Server error",
+            request=MagicMock(),
+            response=mock_response,
+        )
+
+        with patch("app.worker.tasks.redis.from_url", return_value=fake_redis):
+            with patch("app.worker.tasks.run_solver", return_value=solver_result):
+                with patch("httpx.Client") as mock_client_class:
+                    mock_client = MagicMock()
+                    mock_client_class.return_value.__enter__.return_value = mock_client
+                    mock_client.post.return_value = mock_response
+
+                    process_job(payload)
+
+                    assert "Webhook retornou HTTP 500" in caplog.text
+                    assert "[REDIGIDO]" in caplog.text
+                    assert secret not in caplog.text
+                    raw = fake_redis.get("result:test-http-process-job")
+                    assert raw is not None
+                    assert json.loads(raw)["status"] == "optimal"
 
     def test_process_job_success_sends_token_header(
         self, monkeypatch: pytest.MonkeyPatch
@@ -540,6 +690,124 @@ class TestOnJobFailureWebhook:
                     on_job_failure(job, "RuntimeError: boom")
 
         assert call_order == ["redis", "webhook"]
+
+    def test_on_job_failure_without_token_omits_header_and_warns(
+        self,
+        caplog: pytest.LogCaptureFixture,
+        monkeypatch: pytest.MonkeyPatch,
+    ) -> None:
+        monkeypatch.delenv("ALOCACAO_SOLVER_API_TOKEN", raising=False)
+        caplog.set_level(logging.WARNING)
+        fake_redis = fakeredis.FakeRedis()
+        job = self._make_job("test-failure-no-token-job")
+        mock_response = MagicMock()
+        mock_response.status_code = 200
+        mock_response.raise_for_status.return_value = None
+
+        with patch("app.worker.tasks.redis.from_url", return_value=fake_redis):
+            with patch("httpx.Client") as mock_client_class:
+                mock_client = MagicMock()
+                mock_client_class.return_value.__enter__.return_value = mock_client
+                mock_client.post.return_value = mock_response
+
+                on_job_failure(job, "RuntimeError: boom")
+
+                mock_client.post.assert_called_once()
+                assert "headers" not in mock_client.post.call_args.kwargs
+                assert "ALOCACAO_SOLVER_API_TOKEN não configurada" in caplog.text
+                assert "X-Webhook-Token" in caplog.text
+                raw = fake_redis.get("result:test-failure-no-token-job")
+                assert raw is not None
+                assert json.loads(raw)["status"] == "error"
+
+    def test_on_job_failure_reads_token_dynamically(
+        self, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        first_redis = fakeredis.FakeRedis()
+        second_redis = fakeredis.FakeRedis()
+        first_job = self._make_job("test-failure-dynamic-1")
+        second_job = self._make_job("test-failure-dynamic-2")
+        mock_response = MagicMock()
+        mock_response.status_code = 200
+        mock_response.raise_for_status.return_value = None
+
+        with patch(
+            "app.worker.tasks.redis.from_url",
+            side_effect=[first_redis, second_redis],
+        ):
+            with patch("httpx.Client") as mock_client_class:
+                mock_client = MagicMock()
+                mock_client_class.return_value.__enter__.return_value = mock_client
+                mock_client.post.return_value = mock_response
+
+                monkeypatch.setenv("ALOCACAO_SOLVER_API_TOKEN", "falha-1")
+                on_job_failure(first_job, "RuntimeError: um")
+                monkeypatch.setenv("ALOCACAO_SOLVER_API_TOKEN", "falha-2")
+                on_job_failure(second_job, "RuntimeError: dois")
+
+                first_headers = mock_client.post.call_args_list[0].kwargs["headers"]
+                second_headers = mock_client.post.call_args_list[1].kwargs["headers"]
+                assert first_headers == {"X-Webhook-Token": "falha-1"}
+                assert second_headers == {"X-Webhook-Token": "falha-2"}
+
+    def test_on_job_failure_network_failure_is_isolated_without_secret(
+        self,
+        caplog: pytest.LogCaptureFixture,
+        monkeypatch: pytest.MonkeyPatch,
+    ) -> None:
+        secret = "segredo-rede-falha"
+        monkeypatch.setenv("ALOCACAO_SOLVER_API_TOKEN", secret)
+        caplog.set_level(logging.WARNING)
+        fake_redis = fakeredis.FakeRedis()
+        job = self._make_job("test-failure-network-job")
+
+        with patch("app.worker.tasks.redis.from_url", return_value=fake_redis):
+            with patch("httpx.Client") as mock_client_class:
+                mock_client = MagicMock()
+                mock_client_class.return_value.__enter__.return_value = mock_client
+                mock_client.post.side_effect = httpx.ConnectTimeout("Timeout")
+
+                on_job_failure(job, "RuntimeError: boom")
+
+                assert "Falha de rede ao enviar webhook" in caplog.text
+                assert secret not in caplog.text
+                raw = fake_redis.get("result:test-failure-network-job")
+                assert raw is not None
+                assert json.loads(raw)["status"] == "error"
+
+    def test_on_job_failure_http_error_is_isolated_without_secret(
+        self,
+        caplog: pytest.LogCaptureFixture,
+        monkeypatch: pytest.MonkeyPatch,
+    ) -> None:
+        secret = "segredo-http-falha"
+        monkeypatch.setenv("ALOCACAO_SOLVER_API_TOKEN", secret)
+        caplog.set_level(logging.WARNING)
+        fake_redis = fakeredis.FakeRedis()
+        job = self._make_job("test-failure-http-job")
+        mock_response = MagicMock()
+        mock_response.status_code = 500
+        mock_response.text = f"erro {secret} " + ("z" * 400)
+        mock_response.raise_for_status.side_effect = httpx.HTTPStatusError(
+            "Server error",
+            request=MagicMock(),
+            response=mock_response,
+        )
+
+        with patch("app.worker.tasks.redis.from_url", return_value=fake_redis):
+            with patch("httpx.Client") as mock_client_class:
+                mock_client = MagicMock()
+                mock_client_class.return_value.__enter__.return_value = mock_client
+                mock_client.post.return_value = mock_response
+
+                on_job_failure(job, "RuntimeError: boom")
+
+                assert "Webhook retornou HTTP 500" in caplog.text
+                assert "[REDIGIDO]" in caplog.text
+                assert secret not in caplog.text
+                raw = fake_redis.get("result:test-failure-http-job")
+                assert raw is not None
+                assert json.loads(raw)["status"] == "error"
 
     def test_on_job_failure_sends_token_header(
         self, monkeypatch: pytest.MonkeyPatch
