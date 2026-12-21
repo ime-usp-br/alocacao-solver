@@ -1,4 +1,5 @@
 import json
+import logging
 from typing import Generator
 
 import fakeredis
@@ -12,6 +13,14 @@ from app.api.routes import app
 from app.worker.tasks import process_job
 
 client = TestClient(app)
+
+TEST_API_TOKEN = "token-de-teste-seguro"
+AUTH_HEADERS = {"X-Webhook-Token": TEST_API_TOKEN}
+
+
+@pytest.fixture(autouse=True)
+def configured_api_token(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setenv("ALOCACAO_SOLVER_API_TOKEN", TEST_API_TOKEN)
 
 
 @pytest.fixture
@@ -74,7 +83,7 @@ SOLVE_PAYLOAD = {
 
 
 def test_solve_valid_payload(fake_redis: fakeredis.FakeRedis) -> None:
-    response = client.post("/api/v1/solve", json=SOLVE_PAYLOAD)
+    response = client.post("/api/v1/solve", json=SOLVE_PAYLOAD, headers=AUTH_HEADERS)
     assert response.status_code == 202
     data = response.json()
     assert "job_id" in data
@@ -89,7 +98,7 @@ def test_solve_valid_payload(fake_redis: fakeredis.FakeRedis) -> None:
 
 def test_solve_invalid_payload(fake_redis: fakeredis.FakeRedis) -> None:
     payload = {"meta": "invalid"}
-    response = client.post("/api/v1/solve", json=payload)
+    response = client.post("/api/v1/solve", json=payload, headers=AUTH_HEADERS)
     assert response.status_code == 422
 
 
@@ -98,7 +107,7 @@ def test_stop_job(fake_redis: fakeredis.FakeRedis) -> None:
     queue = Queue(connection=fake_redis)
     queue.enqueue(process_job, {}, job_id=job_id)
 
-    response = client.post(f"/api/v1/jobs/{job_id}/stop")
+    response = client.post(f"/api/v1/jobs/{job_id}/stop", headers=AUTH_HEADERS)
     assert response.status_code == 200
     data = response.json()
     assert data["job_id"] == job_id
@@ -110,13 +119,13 @@ def test_stop_job(fake_redis: fakeredis.FakeRedis) -> None:
 
 
 def test_stop_job_not_found(fake_redis: fakeredis.FakeRedis) -> None:
-    response = client.post("/api/v1/jobs/inexistente-123/stop")
+    response = client.post("/api/v1/jobs/inexistente-123/stop", headers=AUTH_HEADERS)
     assert response.status_code == 404
     assert "não encontrado" in response.json()["detail"]
 
 
 def test_get_result_not_found(fake_redis: fakeredis.FakeRedis) -> None:
-    response = client.get("/api/v1/jobs/nonexistent-job/result")
+    response = client.get("/api/v1/jobs/nonexistent-job/result", headers=AUTH_HEADERS)
     assert response.status_code == 404
     assert "não existe" in response.json()["detail"]
 
@@ -126,7 +135,7 @@ def test_get_result_too_early(fake_redis: fakeredis.FakeRedis) -> None:
     queue = Queue(connection=fake_redis)
     queue.enqueue(process_job, {}, job_id=job_id)
 
-    response = client.get(f"/api/v1/jobs/{job_id}/result")
+    response = client.get(f"/api/v1/jobs/{job_id}/result", headers=AUTH_HEADERS)
     assert response.status_code == 425
     assert response.headers.get("retry-after") == "10"
     assert "processando" in response.json()["detail"]
@@ -146,6 +155,152 @@ def test_get_result_ok(fake_redis: fakeredis.FakeRedis) -> None:
     }
     fake_redis.set(f"result:{job_id}", json.dumps(result_payload))
 
-    response = client.get(f"/api/v1/jobs/{job_id}/result")
+    response = client.get(f"/api/v1/jobs/{job_id}/result", headers=AUTH_HEADERS)
     assert response.status_code == 200
     assert response.json() == result_payload
+
+
+class TestAuthentication:
+    @pytest.mark.parametrize(
+        "headers",
+        [None, {"X-Webhook-Token": "token-invalido"}],
+        ids=["ausente", "invalido"],
+    )
+    def test_solve_rejects_unauthorized_without_enqueueing(
+        self,
+        fake_redis: fakeredis.FakeRedis,
+        headers: dict[str, str] | None,
+    ) -> None:
+        response = client.post("/api/v1/solve", json=SOLVE_PAYLOAD, headers=headers)
+
+        assert response.status_code == 401
+        assert "Token" in response.json()["detail"]
+        assert "autenticação" in response.json()["detail"]
+        assert Queue(connection=fake_redis).count == 0
+        assert fake_redis.keys("rq:job:*") == []
+
+    @pytest.mark.parametrize(
+        "headers",
+        [None, {"X-Webhook-Token": "token-invalido"}],
+        ids=["ausente", "invalido"],
+    )
+    def test_stop_job_rejects_unauthorized_without_writing_signal(
+        self,
+        fake_redis: fakeredis.FakeRedis,
+        headers: dict[str, str] | None,
+    ) -> None:
+        job_id = "job-autenticacao-stop"
+        Queue(connection=fake_redis).enqueue(process_job, {}, job_id=job_id)
+
+        response = client.post(f"/api/v1/jobs/{job_id}/stop", headers=headers)
+
+        assert response.status_code == 401
+        assert "Token" in response.json()["detail"]
+        assert fake_redis.get(f"stop_job:{job_id}") is None
+        assert fake_redis.keys("stop_job:*") == []
+
+    @pytest.mark.parametrize(
+        "headers",
+        [None, {"X-Webhook-Token": "token-invalido"}],
+        ids=["ausente", "invalido"],
+    )
+    def test_get_result_rejects_unauthorized_without_returning_result(
+        self,
+        fake_redis: fakeredis.FakeRedis,
+        headers: dict[str, str] | None,
+    ) -> None:
+        job_id = "job-autenticacao-result"
+        result_payload = {"job_id": job_id, "status": "optimal"}
+        fake_redis.set(f"result:{job_id}", json.dumps(result_payload))
+
+        response = client.get(f"/api/v1/jobs/{job_id}/result", headers=headers)
+
+        assert response.status_code == 401
+        assert "Token" in response.json()["detail"]
+        assert response.json() != result_payload
+        assert "resultado" not in response.json()
+
+    def test_valid_token_is_accepted_on_result(
+        self, fake_redis: fakeredis.FakeRedis
+    ) -> None:
+        job_id = "job-autenticacao-valido"
+        result_payload = {"job_id": job_id, "status": "feasible"}
+        fake_redis.set(f"result:{job_id}", json.dumps(result_payload))
+
+        response = client.get(f"/api/v1/jobs/{job_id}/result", headers=AUTH_HEADERS)
+
+        assert response.status_code == 200
+        assert response.json() == result_payload
+
+    @pytest.mark.parametrize(
+        "token_value",
+        [None, "", "   "],
+        ids=["ausente", "vazia", "espacos"],
+    )
+    def test_fail_closed_when_token_config_missing(
+        self,
+        monkeypatch: pytest.MonkeyPatch,
+        fake_redis: fakeredis.FakeRedis,
+        token_value: str | None,
+    ) -> None:
+        if token_value is None:
+            monkeypatch.delenv("ALOCACAO_SOLVER_API_TOKEN", raising=False)
+        else:
+            monkeypatch.setenv("ALOCACAO_SOLVER_API_TOKEN", token_value)
+
+        job_id = "job-fail-closed"
+        Queue(connection=fake_redis).enqueue(process_job, {}, job_id=job_id)
+        result_payload = {"job_id": job_id, "status": "optimal"}
+        fake_redis.set(f"result:{job_id}", json.dumps(result_payload))
+
+        solve_response = client.post(
+            "/api/v1/solve", json=SOLVE_PAYLOAD, headers=AUTH_HEADERS
+        )
+        stop_response = client.post(f"/api/v1/jobs/{job_id}/stop", headers=AUTH_HEADERS)
+        result_response = client.get(
+            f"/api/v1/jobs/{job_id}/result", headers=AUTH_HEADERS
+        )
+
+        assert solve_response.status_code == 401
+        assert stop_response.status_code == 401
+        assert result_response.status_code == 401
+        assert "Token" in solve_response.json()["detail"]
+        assert Queue(connection=fake_redis).count == 1
+        assert fake_redis.get(f"stop_job:{job_id}") is None
+        assert result_response.json() != result_payload
+
+    @pytest.mark.parametrize("token_value", [None, TEST_API_TOKEN])
+    def test_health_is_public_with_and_without_token_configured(
+        self,
+        monkeypatch: pytest.MonkeyPatch,
+        token_value: str | None,
+    ) -> None:
+        if token_value is None:
+            monkeypatch.delenv("ALOCACAO_SOLVER_API_TOKEN", raising=False)
+        else:
+            monkeypatch.setenv("ALOCACAO_SOLVER_API_TOKEN", token_value)
+
+        response = client.get("/health")
+
+        assert response.status_code == 200
+        assert response.json() == {"status": "ok"}
+
+    def test_authentication_does_not_log_or_return_token(
+        self,
+        caplog: pytest.LogCaptureFixture,
+    ) -> None:
+        caplog.set_level(logging.DEBUG)
+        received_token = "token-recebido-sensivel"
+
+        response = client.post(
+            "/api/v1/solve",
+            json=SOLVE_PAYLOAD,
+            headers={"X-Webhook-Token": received_token},
+        )
+
+        assert response.status_code == 401
+        assert TEST_API_TOKEN not in response.text
+        assert received_token not in response.text
+        assert TEST_API_TOKEN not in caplog.text
+        assert received_token not in caplog.text
+        assert "autenticação" in response.json()["detail"]

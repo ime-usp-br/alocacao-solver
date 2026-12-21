@@ -17,6 +17,8 @@ from app.api.dependencies import get_redis_connection
 from app.api.routes import app
 
 WEBHOOK_URL = "http://laravel-app/api/webhooks/allocation-result"
+TEST_API_TOKEN = "token-e2e-seguro"
+AUTH_HEADERS = {"X-Webhook-Token": TEST_API_TOKEN}
 
 # Payload ridiculamente pequeno para garantir sub-segundo no CP-SAT.
 FULL_PAYLOAD: dict[str, Any] = {
@@ -70,6 +72,11 @@ FULL_PAYLOAD: dict[str, Any] = {
 }
 
 
+@pytest.fixture(autouse=True)
+def configured_api_token(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setenv("ALOCACAO_SOLVER_API_TOKEN", TEST_API_TOKEN)
+
+
 @pytest.fixture
 def e2e_redis() -> Generator[fakeredis.FakeRedis, None, None]:
     """Isola o Redis em memória para todo o ciclo E2E."""
@@ -82,7 +89,9 @@ def e2e_redis() -> Generator[fakeredis.FakeRedis, None, None]:
 @pytest.fixture
 def e2e_client(e2e_redis: fakeredis.FakeRedis) -> TestClient:
     """TestClient do FastAPI compartilhando o mesmo Redis fake."""
-    return TestClient(app)
+    client = TestClient(app)
+    client.headers.update(AUTH_HEADERS)
+    return client
 
 
 @pytest.fixture

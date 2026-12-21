@@ -1,5 +1,7 @@
 import json
 import uuid
+from collections.abc import AsyncIterator
+from contextlib import asynccontextmanager
 from typing import Any
 
 import redis
@@ -8,7 +10,11 @@ from rq import Queue
 from rq.exceptions import NoSuchJobError
 from rq.job import Job
 
-from app.api.dependencies import get_redis_connection
+from app.api.dependencies import (
+    get_redis_connection,
+    require_api_token,
+    validate_runtime_config,
+)
 from app.api.schemas import (
     SolveAcceptedResponse,
     SolveRequest,
@@ -16,7 +22,14 @@ from app.api.schemas import (
 )
 from app.worker.tasks import on_job_failure, process_job
 
-app = FastAPI(title="Alocacao Solver API")
+
+@asynccontextmanager
+async def lifespan(_app: FastAPI) -> AsyncIterator[None]:
+    validate_runtime_config()
+    yield
+
+
+app = FastAPI(title="Alocacao Solver API", lifespan=lifespan)
 
 
 @app.get("/health")
@@ -27,6 +40,7 @@ def health_check() -> dict[str, str]:
 @app.post("/api/v1/solve", status_code=status.HTTP_202_ACCEPTED)
 def solve(
     request: SolveRequest,
+    _: None = Depends(require_api_token),
     redis_conn: redis.Redis = Depends(get_redis_connection),
 ) -> SolveAcceptedResponse:
     job_id = str(uuid.uuid4())
@@ -56,6 +70,7 @@ def solve(
 @app.post("/api/v1/jobs/{job_id}/stop")
 def stop_job(
     job_id: str,
+    _: None = Depends(require_api_token),
     redis_conn: redis.Redis = Depends(get_redis_connection),
 ) -> StopResponse:
     try:
@@ -76,6 +91,7 @@ def stop_job(
 @app.get("/api/v1/jobs/{job_id}/result")
 def get_result(
     job_id: str,
+    _: None = Depends(require_api_token),
     redis_conn: redis.Redis = Depends(get_redis_connection),
 ) -> dict[str, Any]:
     raw = redis_conn.get(f"result:{job_id}")

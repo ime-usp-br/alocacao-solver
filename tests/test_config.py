@@ -12,6 +12,7 @@ from app.api.dependencies import (
     get_sweep_interval_seconds,
     validate_runtime_config,
 )
+from app.api.routes import app
 from app.worker import sweeper, tasks
 
 
@@ -187,6 +188,67 @@ class TestValidationAtBoot:
 
         mock_sweep.assert_called_once_with(fake_redis)
         mock_sleep.assert_called_once_with(7)
+
+
+class TestApiBootLifespan:
+    def test_api_boot_validates_config_and_keeps_health_public(
+        self,
+        monkeypatch: pytest.MonkeyPatch,
+        caplog: pytest.LogCaptureFixture,
+    ) -> None:
+        from fastapi.testclient import TestClient
+
+        caplog.set_level(logging.DEBUG)
+        secret_token = "token-boot-secreto"
+        monkeypatch.setenv("REDIS_URL", "redis://localhost:6379/0")
+        monkeypatch.setenv("ALOCACAO_SOLVER_API_TOKEN", secret_token)
+        fake_redis = fakeredis.FakeRedis()
+
+        with patch(
+            "app.api.dependencies.redis.from_url", return_value=fake_redis
+        ) as from_url:
+            with TestClient(app) as client:
+                response = client.get("/health")
+
+        from_url.assert_called_once()
+        assert response.status_code == 200
+        assert response.json() == {"status": "ok"}
+        assert secret_token not in caplog.text
+        assert secret_token not in response.text
+
+    def test_api_boot_fails_on_invalid_config(
+        self,
+        monkeypatch: pytest.MonkeyPatch,
+        caplog: pytest.LogCaptureFixture,
+    ) -> None:
+        from fastapi.testclient import TestClient
+
+        caplog.set_level(logging.DEBUG)
+        monkeypatch.setenv("REDIS_URL", "")
+        from_url = MagicMock()
+
+        with patch("app.api.dependencies.redis.from_url", from_url):
+            with pytest.raises(RuntimeError, match="REDIS_URL"):
+                with TestClient(app):
+                    pass
+
+        from_url.assert_not_called()
+        assert "Configuração inválida" in caplog.text
+
+    def test_api_boot_calls_validate_runtime_config(
+        self, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        from fastapi.testclient import TestClient
+
+        monkeypatch.setenv("REDIS_URL", "redis://localhost:6379/0")
+
+        with patch("app.api.routes.validate_runtime_config") as mock_validate:
+            with TestClient(app) as client:
+                response = client.get("/health")
+
+        mock_validate.assert_called_once()
+        assert response.status_code == 200
+        assert response.json() == {"status": "ok"}
 
 
 class TestEnvExample:

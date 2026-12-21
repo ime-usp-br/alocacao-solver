@@ -1,16 +1,38 @@
 from __future__ import annotations
 
+import hmac
 import logging
 import os
 from typing import Generator
 from urllib.parse import urlparse
 
 import redis
+from fastapi import Header, HTTPException, status
 
 DEFAULT_REDIS_URL = "redis://localhost:6379/0"
 DEFAULT_SWEEP_INTERVAL_SECONDS = 30
 
 logger = logging.getLogger(__name__)
+
+
+def require_api_token(
+    x_webhook_token: str | None = Header(default=None, alias="X-Webhook-Token"),
+) -> None:
+    """Exige o token compartilhado nas rotas operacionais em modo fail-closed."""
+    expected_token = get_solver_api_token()
+    if expected_token is None or x_webhook_token is None:
+        raise HTTPException(
+            status_code=status.HTTP_401_UNAUTHORIZED,
+            detail="Token de autenticação ausente ou inválido.",
+        )
+
+    if not hmac.compare_digest(
+        x_webhook_token.encode("utf-8"), expected_token.encode("utf-8")
+    ):
+        raise HTTPException(
+            status_code=status.HTTP_401_UNAUTHORIZED,
+            detail="Token de autenticação ausente ou inválido.",
+        )
 
 
 def get_redis_url() -> str:
