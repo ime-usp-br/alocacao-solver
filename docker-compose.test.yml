@@ -22,3 +22,9 @@ services:
     depends_on:
       redis:
         condition: service_healthy
+    command: >
+      sh -c "poetry check --lock &&
+      poetry run ruff check . &&
+      poetry run ruff format --check . &&
+      poetry run mypy app tests &&
+      poetry run pytest"

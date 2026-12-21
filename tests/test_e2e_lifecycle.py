@@ -80,7 +80,7 @@ def configured_api_token(monkeypatch: pytest.MonkeyPatch) -> None:
 
 
 @pytest.fixture
-def e2e_redis() -> Generator[fakeredis.FakeRedis, None, None]:
+def e2e_redis() -> Generator[Any, None, None]:
     """Isola o Redis em memória para todo o ciclo E2E."""
     conn = fakeredis.FakeRedis()
     app.dependency_overrides[get_redis_connection] = lambda: conn
@@ -89,7 +89,7 @@ def e2e_redis() -> Generator[fakeredis.FakeRedis, None, None]:
 
 
 @pytest.fixture
-def e2e_client(e2e_redis: fakeredis.FakeRedis) -> TestClient:
+def e2e_client(e2e_redis: Any) -> TestClient:
     """TestClient do FastAPI compartilhando o mesmo Redis fake."""
     client = TestClient(app)
     client.headers.update(AUTH_HEADERS)
@@ -97,7 +97,7 @@ def e2e_client(e2e_redis: fakeredis.FakeRedis) -> TestClient:
 
 
 @pytest.fixture
-def e2e_worker(e2e_redis: fakeredis.FakeRedis) -> SimpleWorker:
+def e2e_worker(e2e_redis: Any) -> SimpleWorker:
     """Worker RQ síncrono (burst) que processa jobs sem fork de processo."""
     return SimpleWorker(queues=["default"], connection=e2e_redis)
 
@@ -107,7 +107,7 @@ class TestE2ELifecycle:
         self,
         e2e_client: TestClient,
         e2e_worker: SimpleWorker,
-        e2e_redis: fakeredis.FakeRedis,
+        e2e_redis: Any,
     ) -> None:
         """Fluxo completo: dispatch -> worker -> Redis -> webhook de sucesso."""
         with respx.mock:
@@ -163,7 +163,7 @@ class TestE2ELifecycle:
     def test_e2e_result_before_worker_runs(
         self,
         e2e_client: TestClient,
-        e2e_redis: fakeredis.FakeRedis,
+        e2e_redis: Any,
     ) -> None:
         """Rota de resultado deve retornar 425 enquanto o job está na fila e 404 quando inexistente."""
         response = e2e_client.post("/api/v1/solve", json=FULL_PAYLOAD)
@@ -182,7 +182,7 @@ class TestE2ELifecycle:
         self,
         e2e_client: TestClient,
         e2e_worker: SimpleWorker,
-        e2e_redis: fakeredis.FakeRedis,
+        e2e_redis: Any,
     ) -> None:
         """Falha no webhook (HTTP 500) não deve impedir a persistência no Redis."""
         with respx.mock:
@@ -212,7 +212,7 @@ class TestE2ELifecycle:
         self,
         e2e_client: TestClient,
         e2e_worker: SimpleWorker,
-        e2e_redis: fakeredis.FakeRedis,
+        e2e_redis: Any,
     ) -> None:
         """Soft Stop: grava chave no Redis antes do worker iniciar e valida interrupção."""
         soft_stop_payload = copy.deepcopy(FULL_PAYLOAD)
@@ -271,7 +271,7 @@ class TestE2ELifecycle:
         self,
         e2e_client: TestClient,
         e2e_worker: SimpleWorker,
-        e2e_redis: fakeredis.FakeRedis,
+        e2e_redis: Any,
     ) -> None:
         """Problema inviável retorna status infeasible com as três listas vazias."""
         infeasible_payload = copy.deepcopy(FULL_PAYLOAD)
@@ -324,7 +324,7 @@ class TestE2ELifecycle:
         self,
         e2e_client: TestClient,
         e2e_worker: SimpleWorker,
-        e2e_redis: fakeredis.FakeRedis,
+        e2e_redis: Any,
     ) -> None:
         """Payload 1.1.0 com os seis campos opcionais e extras é aceito no fluxo E2E."""
         payload = copy.deepcopy(FULL_PAYLOAD)
@@ -366,7 +366,7 @@ class TestE2ELifecycle:
 
     def test_e2e_unknown_cpsat_status_persists_error_response(
         self,
-        e2e_redis: fakeredis.FakeRedis,
+        e2e_redis: Any,
         e2e_client: TestClient,
         monkeypatch: pytest.MonkeyPatch,
     ) -> None:

@@ -7,7 +7,7 @@ import logging
 import os
 import threading
 import time
-from typing import TYPE_CHECKING, Any
+from typing import TYPE_CHECKING, Any, cast
 
 import httpx
 from ortools.sat.python import cp_model
@@ -110,7 +110,9 @@ class StopAwareCallback(cp_model.CpSolverSolutionCallback):
             )
 
         try:
-            response = httpx.post(self._progress_webhook_url, **request_kwargs)
+            response = httpx.post(
+                cast(str, self._progress_webhook_url), **request_kwargs
+            )
             if response.status_code >= 400:
                 logger.warning(
                     "Webhook de progresso retornou %s para job %s",

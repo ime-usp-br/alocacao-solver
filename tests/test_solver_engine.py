@@ -1,5 +1,7 @@
 """Testes de integração para o motor CP-SAT do Passe 1."""
 
+from typing import Any
+
 from app.solver.engine import (
     GroupData,
     RoomData,
@@ -10,7 +12,7 @@ from app.solver.engine import (
 
 
 def _default_config(**overrides) -> SolverConfig:
-    defaults = {
+    defaults: dict[str, Any] = {
         "strict_capacity": True,
         "block_b_restriction_for_pos": True,
         "block_a_restriction_for_freshmen": False,

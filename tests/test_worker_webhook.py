@@ -263,7 +263,7 @@ class TestSendWebhook:
 
 class TestProcessJobWebhook:
     def test_process_job_solver_error_sends_error_webhook(self) -> None:
-        fake_redis = fakeredis.FakeRedis()
+        fake_redis: Any = fakeredis.FakeRedis()
         payload = _make_valid_payload("test-error-job")
 
         with patch("app.worker.tasks.redis.from_url", return_value=fake_redis):
@@ -293,7 +293,7 @@ class TestProcessJobWebhook:
                     assert call_args[1]["json"]["status"] == "error"
 
     def test_process_job_success_redis_before_webhook(self) -> None:
-        fake_redis = fakeredis.FakeRedis()
+        fake_redis: Any = fakeredis.FakeRedis()
         payload = _make_valid_payload("test-order-job")
         call_order: list[str] = []
 
@@ -328,7 +328,7 @@ class TestProcessJobWebhook:
         assert call_order == ["redis", "webhook"]
 
     def test_process_job_error_redis_before_webhook(self) -> None:
-        fake_redis = fakeredis.FakeRedis()
+        fake_redis: Any = fakeredis.FakeRedis()
         payload = _make_valid_payload("test-error-order-job")
         call_order: list[str] = []
 
@@ -361,7 +361,7 @@ class TestProcessJobWebhook:
     ) -> None:
         monkeypatch.delenv("ALOCACAO_SOLVER_API_TOKEN", raising=False)
         caplog.set_level(logging.WARNING)
-        fake_redis = fakeredis.FakeRedis()
+        fake_redis: Any = fakeredis.FakeRedis()
         payload = _make_valid_payload("test-no-token-job")
         solver_result = SolverResult(
             status="optimal",
@@ -401,7 +401,7 @@ class TestProcessJobWebhook:
         secret = "segredo-rede-processo"
         monkeypatch.setenv("ALOCACAO_SOLVER_API_TOKEN", secret)
         caplog.set_level(logging.WARNING)
-        fake_redis = fakeredis.FakeRedis()
+        fake_redis: Any = fakeredis.FakeRedis()
         payload = _make_valid_payload("test-network-process-job")
         solver_result = SolverResult(
             status="optimal",
@@ -436,7 +436,7 @@ class TestProcessJobWebhook:
         secret = "segredo-http-processo"
         monkeypatch.setenv("ALOCACAO_SOLVER_API_TOKEN", secret)
         caplog.set_level(logging.WARNING)
-        fake_redis = fakeredis.FakeRedis()
+        fake_redis: Any = fakeredis.FakeRedis()
         payload = _make_valid_payload("test-http-process-job")
         solver_result = SolverResult(
             status="optimal",
@@ -476,7 +476,7 @@ class TestProcessJobWebhook:
         self, monkeypatch: pytest.MonkeyPatch
     ) -> None:
         monkeypatch.setenv("ALOCACAO_SOLVER_API_TOKEN", "segredo-sucesso")
-        fake_redis = fakeredis.FakeRedis()
+        fake_redis: Any = fakeredis.FakeRedis()
         payload = _make_valid_payload("test-success-token-job")
         solver_result = SolverResult(
             status="optimal",
@@ -511,7 +511,7 @@ class TestProcessJobWebhook:
         self, monkeypatch: pytest.MonkeyPatch
     ) -> None:
         monkeypatch.setenv("ALOCACAO_SOLVER_API_TOKEN", "segredo-erro")
-        fake_redis = fakeredis.FakeRedis()
+        fake_redis: Any = fakeredis.FakeRedis()
         payload = _make_valid_payload("test-error-token-job")
         mock_response = MagicMock()
         mock_response.status_code = 200
@@ -545,7 +545,7 @@ class TestProcessJobWebhook:
         dict[str, Any],
         list[tuple[str, dict[str, Any]]],
     ]:
-        fake_redis = fakeredis.FakeRedis()
+        fake_redis: Any = fakeredis.FakeRedis()
         payload = _make_valid_payload(job_id)
         sent_webhooks: list[tuple[str, dict[str, Any]]] = []
 
@@ -674,7 +674,7 @@ class TestOnJobFailureWebhook:
         return job
 
     def test_on_job_failure_redis_before_webhook(self) -> None:
-        fake_redis = fakeredis.FakeRedis()
+        fake_redis: Any = fakeredis.FakeRedis()
         job = self._make_job("test-failure-order-job")
         call_order: list[str] = []
 
@@ -698,7 +698,7 @@ class TestOnJobFailureWebhook:
     ) -> None:
         monkeypatch.delenv("ALOCACAO_SOLVER_API_TOKEN", raising=False)
         caplog.set_level(logging.WARNING)
-        fake_redis = fakeredis.FakeRedis()
+        fake_redis: Any = fakeredis.FakeRedis()
         job = self._make_job("test-failure-no-token-job")
         mock_response = MagicMock()
         mock_response.status_code = 200
@@ -758,7 +758,7 @@ class TestOnJobFailureWebhook:
         secret = "segredo-rede-falha"
         monkeypatch.setenv("ALOCACAO_SOLVER_API_TOKEN", secret)
         caplog.set_level(logging.WARNING)
-        fake_redis = fakeredis.FakeRedis()
+        fake_redis: Any = fakeredis.FakeRedis()
         job = self._make_job("test-failure-network-job")
 
         with patch("app.worker.tasks.redis.from_url", return_value=fake_redis):
@@ -783,7 +783,7 @@ class TestOnJobFailureWebhook:
         secret = "segredo-http-falha"
         monkeypatch.setenv("ALOCACAO_SOLVER_API_TOKEN", secret)
         caplog.set_level(logging.WARNING)
-        fake_redis = fakeredis.FakeRedis()
+        fake_redis: Any = fakeredis.FakeRedis()
         job = self._make_job("test-failure-http-job")
         mock_response = MagicMock()
         mock_response.status_code = 500
@@ -813,7 +813,7 @@ class TestOnJobFailureWebhook:
         self, monkeypatch: pytest.MonkeyPatch
     ) -> None:
         monkeypatch.setenv("ALOCACAO_SOLVER_API_TOKEN", "segredo-falha")
-        fake_redis = fakeredis.FakeRedis()
+        fake_redis: Any = fakeredis.FakeRedis()
         job = self._make_job("test-failure-token-job")
         mock_response = MagicMock()
         mock_response.status_code = 200

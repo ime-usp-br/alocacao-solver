@@ -35,7 +35,7 @@ def test_sweep_once_notifies_orphan(
     secret = "segredo-varredura"
     monkeypatch.setenv("ALOCACAO_SOLVER_API_TOKEN", secret)
     caplog.set_level(logging.WARNING)
-    fake_redis = fakeredis.FakeRedis()
+    fake_redis: Any = fakeredis.FakeRedis()
     orphan_job_id = "orphan-job"
     live_job_id = "live-job"
     done_job_id = "done-job"
@@ -85,7 +85,7 @@ class TestHandleOrphan:
     ) -> None:
         secret = "segredo-varredor"
         monkeypatch.setenv("ALOCACAO_SOLVER_API_TOKEN", secret)
-        fake_redis = fakeredis.FakeRedis()
+        fake_redis: Any = fakeredis.FakeRedis()
         job_id = "orphan-order-job"
         meta_key = _store_job_meta(fake_redis, job_id)
         call_order: list[str] = []
@@ -137,7 +137,7 @@ class TestHandleOrphan:
     ) -> None:
         monkeypatch.delenv("ALOCACAO_SOLVER_API_TOKEN", raising=False)
         caplog.set_level(logging.WARNING)
-        fake_redis = fakeredis.FakeRedis()
+        fake_redis: Any = fakeredis.FakeRedis()
         job_id = "orphan-no-token-job"
         meta_key = _store_job_meta(fake_redis, job_id)
         mock_response = MagicMock()
@@ -169,7 +169,7 @@ class TestHandleOrphan:
         secret = "segredo-rede-varredor"
         monkeypatch.setenv("ALOCACAO_SOLVER_API_TOKEN", secret)
         caplog.set_level(logging.WARNING)
-        fake_redis = fakeredis.FakeRedis()
+        fake_redis: Any = fakeredis.FakeRedis()
         job_id = "orphan-network-job"
         meta_key = _store_job_meta(fake_redis, job_id)
 
@@ -196,7 +196,7 @@ class TestHandleOrphan:
         secret = "segredo-http-varredor"
         monkeypatch.setenv("ALOCACAO_SOLVER_API_TOKEN", secret)
         caplog.set_level(logging.WARNING)
-        fake_redis = fakeredis.FakeRedis()
+        fake_redis: Any = fakeredis.FakeRedis()
         job_id = "orphan-http-job"
         meta_key = _store_job_meta(fake_redis, job_id)
         mock_response = MagicMock()
@@ -225,7 +225,7 @@ class TestHandleOrphan:
         assert fake_redis.exists(meta_key) == 0
 
     def test_handle_orphan_without_webhook_url_persists_and_cleans_meta(self) -> None:
-        fake_redis = fakeredis.FakeRedis()
+        fake_redis: Any = fakeredis.FakeRedis()
         job_id = "orphan-no-url-job"
         meta_key = f"job_meta:{job_id}"
         fake_redis.setex(meta_key, 86400, json.dumps({"webhook_url": ""}))

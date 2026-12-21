@@ -97,7 +97,7 @@ def configured_api_token(monkeypatch: pytest.MonkeyPatch) -> None:
 
 
 @pytest.fixture
-def real_redis() -> Generator[redis.Redis, None, None]:
+def real_redis() -> Generator[Any, None, None]:
     """Conecta ao Redis real dedicado de teste configurado por REDIS_URL."""
     if os.getenv("INTEGRATION_REAL_REDIS_REQUIRED") != "1":
         pytest.fail(
@@ -126,7 +126,7 @@ def real_redis() -> Generator[redis.Redis, None, None]:
 
 
 def test_real_redis_rq_flow(
-    real_redis: redis.Redis,
+    real_redis: Any,
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     """Fluxo completo com Redis/RQ reais, autenticação, fila, worker e resgate."""
@@ -270,7 +270,7 @@ def test_real_redis_rq_flow(
             )
 
 
-def test_real_redis_rq_failure_flow(real_redis: redis.Redis) -> None:
+def test_real_redis_rq_failure_flow(real_redis: Any) -> None:
     """Falhas de process_job e on_job_failure persistem erro e notificam."""
     payload = _build_payload()
     queue = Queue(connection=real_redis)

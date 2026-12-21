@@ -1,7 +1,7 @@
 import copy
 import json
 import logging
-from typing import Generator
+from typing import Any, Generator
 
 import fakeredis
 import pytest
@@ -32,7 +32,7 @@ def fake_redis() -> Generator[fakeredis.FakeRedis, None, None]:
     app.dependency_overrides.clear()
 
 
-SOLVE_PAYLOAD = {
+SOLVE_PAYLOAD: dict[str, Any] = {
     "meta": {
         "version": "1.0.0",
         "school_term_id": 42,
@@ -113,7 +113,7 @@ def test_stop_job(fake_redis: fakeredis.FakeRedis) -> None:
     data = response.json()
     assert data["job_id"] == job_id
 
-    ttl = fake_redis.ttl(f"stop_job:{job_id}")
+    ttl: Any = fake_redis.ttl(f"stop_job:{job_id}")
     assert ttl > 0
     assert ttl <= 3600
     assert fake_redis.get(f"stop_job:{job_id}") == b"true"

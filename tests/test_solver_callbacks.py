@@ -2,6 +2,7 @@
 
 import json
 import logging
+from typing import Any
 from unittest.mock import MagicMock, patch
 
 import httpx
@@ -11,12 +12,12 @@ from app.solver.callbacks import StopAwareCallback
 
 
 @pytest.fixture
-def fake_redis() -> MagicMock:
+def fake_redis() -> Any:
     return MagicMock()
 
 
 class TestStopAwareCallback:
-    def test_progress_reported_on_first_solution(self, fake_redis: MagicMock) -> None:
+    def test_progress_reported_on_first_solution(self, fake_redis: Any) -> None:
         cb = StopAwareCallback(
             job_id="test-1",
             redis_conn=fake_redis,
@@ -41,7 +42,7 @@ class TestStopAwareCallback:
         assert "Otimizando distribuição" in payload["message"]
         assert "Soluções encontradas: 1" in payload["message"]
 
-    def test_throttle_skips_intermediate_solutions(self, fake_redis: MagicMock) -> None:
+    def test_throttle_skips_intermediate_solutions(self, fake_redis: Any) -> None:
         cb = StopAwareCallback(
             job_id="test-2",
             redis_conn=fake_redis,
@@ -61,7 +62,7 @@ class TestStopAwareCallback:
         # As demais (2 a 9) são suprimidas pelo throttle.
         assert fake_redis.setex.call_count == 1
 
-    def test_progress_respects_bounds(self, fake_redis: MagicMock) -> None:
+    def test_progress_respects_bounds(self, fake_redis: Any) -> None:
         cb = StopAwareCallback(
             job_id="test-3",
             redis_conn=fake_redis,
@@ -79,7 +80,7 @@ class TestStopAwareCallback:
         payload = json.loads(fake_redis.setex.call_args[0][2])
         assert 15.0 <= payload["progress"] <= 85.0
 
-    def test_stop_search_when_stop_key_exists(self, fake_redis: MagicMock) -> None:
+    def test_stop_search_when_stop_key_exists(self, fake_redis: Any) -> None:
         cb = StopAwareCallback(
             job_id="test-4",
             redis_conn=fake_redis,
@@ -96,7 +97,7 @@ class TestStopAwareCallback:
         mock_stop.assert_called_once()
         assert cb.was_stopped is True
 
-    def test_message_contains_expected_text(self, fake_redis: MagicMock) -> None:
+    def test_message_contains_expected_text(self, fake_redis: Any) -> None:
         cb = StopAwareCallback(
             job_id="test-5",
             redis_conn=fake_redis,
@@ -117,9 +118,7 @@ class TestStopAwareCallback:
         assert "Isto pode demorar alguns minutos." in last_payload["message"]
         assert "Soluções encontradas: 2" in last_payload["message"]
 
-    def test_progress_webhook_sent_in_background_thread(
-        self, fake_redis: MagicMock
-    ) -> None:
+    def test_progress_webhook_sent_in_background_thread(self, fake_redis: Any) -> None:
         cb = StopAwareCallback(
             job_id="test-6",
             redis_conn=fake_redis,
@@ -139,9 +138,7 @@ class TestStopAwareCallback:
         assert mock_thread.call_args[1]["target"] == cb._send_progress_webhook
         mock_thread.return_value.start.assert_called_once()
 
-    def test_progress_webhook_failure_is_suppressed(
-        self, fake_redis: MagicMock
-    ) -> None:
+    def test_progress_webhook_failure_is_suppressed(self, fake_redis: Any) -> None:
         cb = StopAwareCallback(
             job_id="test-7",
             redis_conn=fake_redis,
@@ -163,7 +160,7 @@ class TestStopAwareCallback:
         assert cb.solution_count == 1
 
     def test_progress_webhook_logs_on_4xx_5xx(
-        self, fake_redis: MagicMock, monkeypatch: pytest.MonkeyPatch
+        self, fake_redis: Any, monkeypatch: pytest.MonkeyPatch
     ) -> None:
         monkeypatch.setenv("ALOCACAO_SOLVER_API_TOKEN", "token-progresso")
         cb = StopAwareCallback(
@@ -188,7 +185,7 @@ class TestStopAwareCallback:
         assert "500" in str(mock_logger.warning.call_args)
 
     def _make_callback(
-        self, fake_redis: MagicMock, job_id: str = "progress-webhook"
+        self, fake_redis: Any, job_id: str = "progress-webhook"
     ) -> StopAwareCallback:
         return StopAwareCallback(
             job_id=job_id,
@@ -200,7 +197,7 @@ class TestStopAwareCallback:
         )
 
     def test_progress_webhook_includes_token_header_and_timeout(
-        self, fake_redis: MagicMock, monkeypatch: pytest.MonkeyPatch
+        self, fake_redis: Any, monkeypatch: pytest.MonkeyPatch
     ) -> None:
         monkeypatch.setenv("ALOCACAO_SOLVER_API_TOKEN", "segredo-progresso")
         cb = self._make_callback(fake_redis)
@@ -220,7 +217,7 @@ class TestStopAwareCallback:
 
     def test_progress_webhook_without_token_omits_header_and_warns(
         self,
-        fake_redis: MagicMock,
+        fake_redis: Any,
         caplog: pytest.LogCaptureFixture,
         monkeypatch: pytest.MonkeyPatch,
     ) -> None:
@@ -241,7 +238,7 @@ class TestStopAwareCallback:
         assert "X-Webhook-Token" in caplog.text
 
     def test_progress_webhook_reads_token_dynamically(
-        self, fake_redis: MagicMock, monkeypatch: pytest.MonkeyPatch
+        self, fake_redis: Any, monkeypatch: pytest.MonkeyPatch
     ) -> None:
         cb = self._make_callback(fake_redis)
         fake_response = MagicMock()
@@ -262,7 +259,7 @@ class TestStopAwareCallback:
 
     def test_progress_webhook_http_error_does_not_log_secret(
         self,
-        fake_redis: MagicMock,
+        fake_redis: Any,
         caplog: pytest.LogCaptureFixture,
         monkeypatch: pytest.MonkeyPatch,
     ) -> None:
@@ -280,7 +277,7 @@ class TestStopAwareCallback:
 
     def test_progress_webhook_network_failure_isolated_without_secret(
         self,
-        fake_redis: MagicMock,
+        fake_redis: Any,
         caplog: pytest.LogCaptureFixture,
         monkeypatch: pytest.MonkeyPatch,
     ) -> None:
@@ -298,7 +295,7 @@ class TestStopAwareCallback:
 
     def test_progress_webhook_request_error_is_suppressed_without_secret(
         self,
-        fake_redis: MagicMock,
+        fake_redis: Any,
         caplog: pytest.LogCaptureFixture,
         monkeypatch: pytest.MonkeyPatch,
     ) -> None:
@@ -320,7 +317,7 @@ class TestStopAwareCallback:
 
     def test_progress_webhook_http_error_body_with_secret_not_logged(
         self,
-        fake_redis: MagicMock,
+        fake_redis: Any,
         caplog: pytest.LogCaptureFixture,
         monkeypatch: pytest.MonkeyPatch,
     ) -> None:

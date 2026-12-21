@@ -11,6 +11,7 @@ import os
 import time
 import unicodedata
 from dataclasses import dataclass
+from typing import Any, cast
 
 from ortools.sat.python import cp_model
 
@@ -127,7 +128,7 @@ def run_solver(
     # -----------------------------------------------------------------------
     # Modelo e Solver
     # -----------------------------------------------------------------------
-    model = cp_model.CpModel()
+    model: Any = cp_model.CpModel()
     solver = cp_model.CpSolver()
     solver.parameters.max_time_in_seconds = config.time_limit_seconds
 
@@ -335,7 +336,7 @@ def run_solver(
     # -----------------------------------------------------------------------
     # Função Objetivo Piecewise (ocupação de salas)
     # -----------------------------------------------------------------------
-    cost_piecewise = 0
+    cost_piecewise: Any = 0
     for g in groups:
         for r in rooms:
             if r.capacity == 0:
@@ -363,7 +364,7 @@ def run_solver(
     undergrad_penalty_int = int(config.undergrad_in_block_a_penalty * SCALE)
     pos_penalty_int = int(config.pos_in_block_b_penalty * SCALE)
 
-    cost_directional = 0
+    cost_directional: Any = 0
     for g in groups:
         tipo = _sanitize_tiptur(g.tiptur)
         for r in rooms:
@@ -456,7 +457,8 @@ def run_solver(
     # Desescalar para retornar valor próximo ao original
     objective_value = float(raw_objective) / SCALE
 
-    solutions_found = callback.solution_count if callback else 1
+    callback_data = cast(Any, callback)
+    solutions_found = callback_data.solution_count if callback is not None else 1
 
     return SolverResult(
         status=result_status,

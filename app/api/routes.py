@@ -2,7 +2,7 @@ import json
 import uuid
 from collections.abc import AsyncIterator
 from contextlib import asynccontextmanager
-from typing import Any
+from typing import Any, cast
 
 import redis
 from fastapi import Depends, FastAPI, HTTPException, status
@@ -97,7 +97,7 @@ def get_result(
     raw = redis_conn.get(f"result:{job_id}")
 
     if raw is not None:
-        return json.loads(raw)
+        return json.loads(cast(str | bytes | bytearray, raw))
 
     try:
         Job.fetch(job_id, connection=redis_conn)

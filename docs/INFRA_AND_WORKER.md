@@ -305,11 +305,13 @@ docker logs alocacao-worker --tail 200
   Por isso deve haver **restrição de acesso** aos logs dos containers, e a pilha
   técnica contida no contrato de erro **não deve ser exibida** diretamente ao
   usuário final. O Laravel é quem decide o que expor.
-- **Baseline da suíte:** **154 testes aprovados** (`poetry run pytest`) com
-  simuladores em memória (`fakeredis`/`respx`); `poetry run ruff check .`,
-  `poetry run ruff format --check .` e `poetry check --lock` limpos no estado
-  executado após o lote. O script de calibração (`optuna`) não é exercitado
-  pela imagem de produção.
+- **Baseline da suíte:** **179 testes aprovados** no ambiente do compose de
+  teste (`docker compose -f docker-compose.test.yml run --rm -T --build test`),
+  incluindo os dois testes reais de Redis e RQ, com simuladores em memória
+  (`fakeredis`/`respx`) na suíte rápida. `poetry run ruff check .`,
+  `poetry run ruff format --check .`, `poetry run mypy app tests` e
+  `poetry check --lock` ficam limpos no estado executado após o lote. O script
+  de calibração (`optuna`) não é exercitado pela imagem de produção.
 
 ## 11. Segurança e Fronteira de Confiança
 
@@ -373,6 +375,7 @@ Versões exatas conforme `poetry.lock` (manifesto `pyproject.toml` exige
 | dev | `ruff` | `0.15.12` |
 | dev | `fakeredis` | `2.35.1` |
 | dev | `respx` | `0.23.1` |
+| dev | `mypy` | `2.5.0` |
 
 - **`optuna` no grupo principal (uso offline):** `optuna` está declarada em
   `[project].dependencies` (main), portanto entra na imagem por
@@ -400,32 +403,53 @@ Varredura SCA de referência (pré-scan) registrou advisories em pacotes
   aceito** em `RRS-004`, a ser tratado em ciclo de atualização de dependências.
   O pipeline atual **não executa gate de CVE/SCA** (Seção 12.3).
 
-### 12.3 Baseline executável, gates e lacunas de cobertura
+### 12.3 Baseline executável, gates e cobertura
 
-- **Suíte verde:** `poetry run pytest` → **154 testes aprovados** (exit code 0),
-  com simuladores em memória — `fakeredis` substitui o Redis e `respx` intercepta
-  as chamadas HTTP externas; nenhum serviço real é exigido. O motor matemático
-  real (OR-Tools CP-SAT) é exercitado pela suíte; o trabalhador é executado de
-  forma síncrona nos testes. A verificação completa do lote em container é
-  `docker compose -f docker-compose.test.yml run --rm -T --build test`.
-- **Lint e formatação:** `poetry run ruff check .` limpo e
-  `poetry run ruff format --check .` limpo (todos os arquivos formatados);
-  `poetry check --lock` consistente (exit code 0).
-- **Pipeline (`ci.yml`):** job `quality-and-tests` executa
-  `poetry install --no-root`, `poetry run ruff check .` e `poetry run pytest`;
-  job `docker-build` apenas constrói a imagem (sem push). Formatação e
-  `poetry check --lock` constam como comandos de verificação local do lote.
-- **Cobertura atual (`DTC-002`, `CTN-012`):** configuração centralizada e
-  validação de boot (API, worker e varredor), autenticação `X-Webhook-Token` e
-  fail-closed nas rotas operacionais com `/health` público, propagação do token
-  nos webhooks (incluindo `on_job_failure`), contrato de entrada `1.1.0` com
-  campos opcionais e `extra="ignore"`, semântica de estados terminais e estado
-  desconhecido do CP-SAT.
-- **Lacunas de cobertura remanescentes:** ainda não há teste automatizado
-  dedicado do ciclo completo do varredor de órfãos (`_sweep_once` e
-  `_handle_orphan`) nem da expiração do heartbeat (`job_alive`); a cobertura
-  atual do varredor limita-se à validação de configuração e ao intervalo de
-  `main`. Essas lacunas são registradas de forma transparente.
+- **Suíte verde:** `docker compose -f docker-compose.test.yml run --rm -T --build test`
+  → **179 testes aprovados** (exit code 0), com a cadeia completa de gates
+  (`poetry check --lock`, `ruff check .`, `ruff format --check .`,
+  `mypy app tests` e `pytest`) executada no serviço `test`. A suíte rápida usa
+  simuladores em memória — `fakeredis` substitui o Redis e `respx` intercepta as
+  chamadas HTTP externas —, enquanto `tests/test_integration_redis_rq.py:test_real_redis_rq_flow`
+  e `test_real_redis_rq_failure_flow` exercitam Redis real (`redis:7-alpine`) e
+  RQ real (`SimpleWorker`) no compose de teste. Fora desse ambiente, o fixture
+  falha explicitamente (sem skip) quando `INTEGRATION_REAL_REDIS_REQUIRED` não
+  é `1`. O motor matemático real (OR-Tools CP-SAT) é exercitado pela suíte; o
+  trabalhador é executado de forma síncrona nos testes.
+- **Lint, formatação, tipagem e lockfile:** `poetry run ruff check .` limpo
+  (`All checks passed!`), `poetry run ruff format --check .` limpo (todos os
+  arquivos formatados), `poetry run mypy app tests` sem erros e
+  `poetry check --lock` retornando `All set!` (exit code 0). A configuração
+  `[tool.mypy]` em `pyproject.toml` usa `ignore_missing_imports = true` e
+  `warn_unused_ignores = true`, com overrides contendo apenas
+  `ignore_missing_imports = true` para `ortools.*`, `rq.*`, `redis.*`,
+  `fakeredis.*`, `respx.*` e `optuna.*`; as anotações inline do cliente
+  síncrono que expõem retorno `Awaitable[Any] | Any` são tratadas por `cast`
+  nos módulos de origem (`app/api/routes.py` e `app/worker/sweeper.py`); `mypy`
+  está travado em `[dependency-groups].dev` e em `poetry.lock`.
+- **Pipeline (`ci.yml`):** gatilhos `push` e `pull_request` para `main`/`master`;
+  o job `quality-and-tests` executa `poetry install --no-root`,
+  `poetry run ruff check .`, `poetry run ruff format --check .`,
+  `poetry run mypy app tests`, `poetry check --lock` e `poetry run pytest`, com
+  serviço `redis` (`redis:7-alpine`) e `REDIS_URL=redis://redis:6379/0`/
+  `INTEGRATION_REAL_REDIS_REQUIRED=1` disponibilizados ao job, sem
+  `continue-on-error`. O job `docker-build` apenas constrói a imagem (sem push).
+- **Cobertura atual (`DTC-002`, `DTC-017`, `CTN-012`):** configuração
+  centralizada e validação de boot (API, worker e varredor), autenticação
+  `X-Webhook-Token` e fail-closed nas rotas operacionais com `/health` público,
+  propagação do token nos webhooks (incluindo `on_job_failure`), contrato de
+  entrada `1.1.0` com campos opcionais e `extra="ignore"`, semântica de estados
+  terminais (`optimal`, `feasible`, `stopped`, `infeasible`, `error`), estado
+  desconhecido do CP-SAT por tempo esgotado sem solução, varredor de órfãos
+  (`_sweep_once`/`_handle_orphan`), sinal de vida (`job_alive`), propagação de
+  token nos webhooks do varredor e integração real com Redis e RQ. Os arquivos
+  exercitados incluem `tests/test_routes.py`, `tests/test_schemas.py`,
+  `tests/test_e2e_lifecycle.py:TestE2ELifecycle`, `tests/test_worker_webhook.py`,
+  `tests/test_solver_callbacks.py`, `tests/test_worker_sweeper.py` e
+  `tests/test_integration_redis_rq.py:test_real_redis_rq_flow`, percorrendo os
+  símbolos de produção `app/worker/tasks.py:process_job` e
+  `app/solver/engine.py:run_solver`; a construção da imagem é verificada pelo
+  job `docker-build`.
 
 ## 13. Implantação e Reversão Manual
 

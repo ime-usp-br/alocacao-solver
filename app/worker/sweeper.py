@@ -19,6 +19,7 @@ from __future__ import annotations
 import json
 import logging
 import time
+from typing import cast
 
 import redis
 
@@ -44,8 +45,9 @@ def _sweep_once(redis_conn: redis.Redis) -> int:
     meta_prefix = "job_meta:"
 
     while True:
-        cursor, keys = redis_conn.scan(
-            cursor=cursor, match=f"{meta_prefix}*", count=100
+        cursor, keys = cast(
+            tuple[int, list[bytes | str]],
+            redis_conn.scan(cursor=cursor, match=f"{meta_prefix}*", count=100),
         )
         for key in keys:
             key_str = key.decode() if isinstance(key, bytes) else key
@@ -76,7 +78,7 @@ def _handle_orphan(redis_conn: redis.Redis, job_id: str, meta_key: bytes | str) 
     webhook_url = ""
     if raw_meta:
         try:
-            meta = json.loads(raw_meta)
+            meta = json.loads(cast(str | bytes | bytearray, raw_meta))
             webhook_url = str(meta.get("webhook_url", ""))
         except json.JSONDecodeError, TypeError:
             pass
