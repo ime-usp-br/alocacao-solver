@@ -1,11 +1,14 @@
-# NORMATIVA — CODAR
+# ESPECIFICAÇÃO NORMATIVA VIGENTE — alocacao-solver
 
 ## Cabeçalho de Vigência
 
-- **Ciclo de referência:** 01
-- **Origem:** Modo Híbrido v2 (importação determinística).
+- **Último ciclo consolidado:** Ciclo 02
+- **Data de consolidação:** 2026-12-20 13:14:57
+- **Deliberação de origem deste ciclo:** `docs/auditoria/consolidado/deliberacao-ciclo-02.md`
+- **Escopo da reforma deste ciclo:** 7 itens `DOS-xxx` — autenticação `X-Webhook-Token` nas duas direções, contrato de entrada `1.1.0` com campos opcionais declarados, preservação da semântica de estados terminais e resgate, configuração centralizada e inventário de variáveis, cobertura automatizada e higiene documental e de `.env.example`.
+- **Regras ativas:** 48 (`INV`: 4; `RGN`: 14; `DTC`: 18; `CTN`: 12); riscos residuais ativos: 5 (`RRS-001` a `RRS-005`).
 
-## 1. Invariantes
+## 1. Invariantes Canônicas Globais (`INV-001` a `INV-004`)
 
 ### INV-001 — Soberania da pré-alocação manual e responsabilidade do chamador na capacidade relaxada
 
@@ -35,7 +38,7 @@
 - **Enunciado:** ENQUANTO a aplicação operar sem mecanismo nativo de autenticação, autorização por posse de trabalho ou lista restritiva de destinos de notificação, O SISTEMA DEVE ser mantido exclusivamente em rede interna privada protegida por regras de bloqueio de borda, vedando-se a exposição pública direta de suas portas de comunicação.
 - **DOS de origem:** `DOS-003`, `DOS-008`, `DOS-018`, `DOS-024`
 
-## 2. Regras
+## 2. Regras Normativas Vigentes (`RGN-001` a `RGN-014`)
 
 ### RGN-001 — Semântica de alocação em sala única, falta de sala e sugestão de divisão
 
@@ -103,11 +106,55 @@
 ### RGN-010 — Transparência documental sobre fronteira de confiança, retenção, idioma e privacidade
 
 - **Cláusula Pétrea:** Não
-- **Vigência:** Ativa (Criada no Ciclo 01)
-- **Enunciado:** QUANDO a documentação técnica completa do serviço for redigida, O SISTEMA DEVE ter declarados de forma explícita o contrato público observável, a exigência de isolamento em rede privada por ausência de autenticação nativa, a tabela integral de prazos de expiração na memória compartilhada, a emissão de mensagens exclusivamente em língua portuguesa e o papel de operador técnico que não trata dados pessoais.
-- **DOS de origem:** `DOS-024`, `DOS-028`
+- **Vigência:** Ativa (Alterada no Ciclo 02 — substitui a redação do Ciclo 01)
+- **Enunciado:** QUANDO a documentação técnica completa do serviço for redigida, O SISTEMA DEVE ter declarados de forma explícita o contrato público observável, a exigência de isolamento em rede privada como defesa adicional e não substituta da autenticação por token compartilhado, a tabela integral de prazos de expiração na memória compartilhada, a emissão de mensagens exclusivamente em língua portuguesa e o papel de operador técnico que não trata dados pessoais.
+- **DOS de origem:** `DOS-017`, `DOS-024`, `DOS-028`, `DOS-030`
 
-## 3. Diretrizes
+### RGN-011 — Autenticação por token compartilhado nas rotas operacionais e recusa fail-closed
+
+- **Cláusula Pétrea:** Não
+- **Vigência:** Ativa (Criada no Ciclo 02)
+- **Enunciado normativo:** QUANDO receber requisição em `POST /api/v1/solve`, `POST /api/v1/jobs/{job_id}/stop` ou `GET /api/v1/jobs/{job_id}/result`, O SISTEMA DEVE exigir o cabeçalho `X-Webhook-Token` com valor igual ao configurado em `ALOCACAO_SOLVER_API_TOKEN`, respondendo `401` sem enfileirar trabalho, gravar sinal de parada ou retornar resultado quando o cabeçalho estiver ausente ou inválido; quando `ALOCACAO_SOLVER_API_TOKEN` não estiver configurada, O SISTEMA DEVE recusar a operação em modo fail-closed; `GET /health` DEVE permanecer acessível sem autenticação e retornar `{"status":"ok"}`.
+- **Gatilhos e pré-condições:** Requisição às rotas operacionais; presença de `ALOCACAO_SOLVER_API_TOKEN` no ambiente.
+- **Comportamento obrigatório:** Validar o token com comparação que evite vazamento por tempo; não registrar o valor recebido nem o segredo; recusar sem efeitos colaterais.
+- **Vedações:** Não expor rotas operacionais sem validação; não registrar token ou segredo em logs, respostas ou arquivos versionados; não exigir token em `GET /health`.
+- **DOS de origem:** `DOS-001`
+- **Arquivos/componentes afetados:** `app/api/routes.py`, `app/api/dependencies.py`, `.env.example`, `docs/API_CONTRACT.md`, `README.md`, `AGENTS.md`, `docs/INFRA_AND_WORKER.md`, `tests/test_routes.py`, `tests/test_e2e_lifecycle.py`
+
+### RGN-012 — Declaração do contrato de entrada `1.1.0`, campos opcionais e política explícita de extras
+
+- **Cláusula Pétrea:** Não
+- **Vigência:** Ativa (Criada no Ciclo 02)
+- **Enunciado normativo:** QUANDO validar o payload de submissão, O SISTEMA DEVE declarar no schema o contrato de entrada com versão corrente `1.1.0` e os campos opcionais `meta.generated_at`, `meta.builder_class`, `Group.nomdis`, `Group.codtur`, `Group.historical_adjustment_applied` e `Group.historical_adjustment_metadata`, com valores padrão e política explícita `extra="ignore"`, aceitando payloads das versões `1.0.0` e `1.1.0` e campos desconhecidos sem rejeição; `priority_weight` NÃO DEVE ser exigido nem declarado como parte de `Config`.
+- **Gatilhos e pré-condições:** Validação de payload de submissão; documentação do contrato de entrada.
+- **Comportamento obrigatório:** Declarar os campos opcionais no schema Pydantic e em `docs/API_CONTRACT.md`; preservar os campos obrigatórios e a versão `1.1.0`; não rejeitar campos desconhecidos.
+- **Vedações:** Não validar a versão estritamente como `1.1.0` com rejeição de `1.0.0` ou de outras versões; não rejeitar campos desconhecidos; não declarar nem exigir `priority_weight` em `Config`; não alterar os campos obrigatórios.
+- **DOS de origem:** `DOS-007`
+- **Arquivos/componentes afetados:** `app/api/schemas.py`, `docs/API_CONTRACT.md`, `tests/test_schemas.py`, `tests/test_routes.py`, `tests/test_e2e_lifecycle.py`, `tests/test_worker_webhook.py`
+
+### RGN-013 — Semântica preservada dos estados terminais, listas parciais e progresso por status
+
+- **Cláusula Pétrea:** Não
+- **Vigência:** Ativa (Criada no Ciclo 02)
+- **Enunciado normativo:** QUANDO registrar e retornar o resultado de um trabalho, O SISTEMA DEVE preservar as três listas atuais do contrato de resposta, com `optimal` e `feasible` retornando alocações completas; `stopped` retornando a melhor solução parcial com `status="stopped"` e as listas parciais; `infeasible` retornando listas vazias; falhas retornando `SolveErrorResponse` com `status="error"`, `message` e `trace`; a mensagem de progresso terminal DEVE ser diferenciada por status; e a rota de resgate DEVE manter `200`, `404` e `425` com `Retry-After`, permanecendo documentado que atribuições parciais por horário não são exportadas.
+- **Gatilhos e pré-condições:** Conclusão, interrupção, inviabilidade ou falha do processamento; atualização de progresso terminal; consulta de resultado.
+- **Comportamento obrigatório:** Preservar o contrato de resposta e de resgate; distinguir os estados terminais; manter a documentação da semântica de listas parciais e de grupos não alocados.
+- **Vedações:** Não aplicar alocação parcial como resultado completo; não emitir mensagem única de sucesso para todos os estados normais; não criar novos campos para decompor motivos nem exportar atribuições parciais por horário.
+- **DOS de origem:** `DOS-009`
+- **Arquivos/componentes afetados:** `app/worker/tasks.py`, `app/solver/engine.py`, `app/worker/processor.py`, `app/api/schemas.py`, `app/api/routes.py`, `docs/API_CONTRACT.md`
+
+### RGN-014 — Alinhamento da documentação operacional e de `.env.example` ao contrato real
+
+- **Cláusula Pétrea:** Não
+- **Vigência:** Ativa (Criada no Ciclo 02)
+- **Enunciado normativo:** QUANDO atualizar a documentação operacional e o exemplo de configuração, O SISTEMA DEVE manter `README.md`, `AGENTS.md`, `docs/API_CONTRACT.md` e `docs/INFRA_AND_WORKER.md` alinhados ao contrato real, com autenticação `X-Webhook-Token` nas duas direções configurada por `ALOCACAO_SOLVER_API_TOKEN`, isolamento em rede privada descrito como defesa adicional e não como substituto do token, versão `1.1.0`, campos opcionais declarados, semântica de `stopped` e `infeasible`, catálogo de variáveis atualizado com `ALOCACAO_SOLVER_API_TOKEN` vazio e `SWEEP_INTERVAL_SECONDS` em `.env.example`, e correção das afirmações sobre reconstrução do Redis pelo `Dockerfile`, hot reload do worker, rótulo de homologação, lista de campos ignorados e menções de `REDIS_URL` sem alterar a premissa documentada, sem versionar segredos.
+- **Gatilhos e pré-condições:** Atualização documental e de exemplo de configuração.
+- **Comportamento obrigatório:** Corrigir as contradições pontuais; documentar a divergência de `REDIS_URL` como premissa de operação; manter segredo fora de arquivos versionados.
+- **Vedações:** Não versionar valor secreto; não descrever o isolamento de rede como substituto do token; não alterar a premissa documentada de `REDIS_URL`.
+- **DOS de origem:** `DOS-017`, `DOS-030`
+- **Arquivos/componentes afetados:** `.env.example`, `README.md`, `AGENTS.md`, `docs/API_CONTRACT.md`, `docs/INFRA_AND_WORKER.md`
+
+## 3. Diretrizes Técnicas e Arquiteturais Invariantes (`DTC-001` a `DTC-018`)
 
 ### DTC-001 — Validação estrutural na borda e pré-condições semânticas do payload
 
@@ -119,9 +166,9 @@
 ### DTC-002 — Escopo da suíte de testes automatizados e verificações do pipeline de integração
 
 - **Cláusula Pétrea:** Não
-- **Vigência:** Ativa (Criada no Ciclo 01)
-- **Enunciado:** QUANDO documentar a verificação executável e a estratégia de qualidade do repositório, O SISTEMA DEVE ter descritos os testes automatizados que exercitam o motor matemático real e simulam a memória compartilhada, o trabalhador síncrono e as chamadas externas em memória, bem como as etapas de verificação estática e construção de imagem do pipeline contínuo, registrando explicitamente a ausência de testes automatizados sobre o processo varredor de órfãos, o sinal de vida e a falha não capturada da fila.
-- **DOS de origem:** `DOS-005`
+- **Vigência:** Ativa (Alterada no Ciclo 02 — substitui a redação do Ciclo 01)
+- **Enunciado:** QUANDO documentar a verificação executável e a estratégia de qualidade do repositório, O SISTEMA DEVE ter descritos os testes automatizados que exercitam o motor matemático real e simulam a memória compartilhada, o trabalhador síncrono e as chamadas externas em memória, bem como a cobertura de autenticação e modo fail-closed, propagação do token nos webhooks, varredor de órfãos, sinal de vida, falha não capturada da fila, estado desconhecido por tempo esgotado sem solução e contrato `1.1.0`, além das etapas de verificação estática, formatação, tipagem, lockfile e construção de imagem do pipeline contínuo.
+- **DOS de origem:** `DOS-005`, `DOS-006`
 
 ### DTC-003 — Procedimento operacional de construção, implantação e reversão manual
 
@@ -214,7 +261,37 @@
 - **Enunciado:** QUANDO redigir a documentação técnica completa do projeto, O SISTEMA DEVE ser descrito exclusivamente segundo a implementação real em passo único com variável tridimensional de grupo, horário e sala, corrigindo menções históricas a dois passes ou a diretórios de configuração inexistentes e inventariando todas as variáveis de ambiente efetivamente lidas pelo código, incluindo o intervalo de varredura do processo varredor e o estado de formatação do baseline.
 - **DOS de origem:** `DOS-028`, `DOS-029`
 
-## 4. Casos de Teste
+### DTC-016 — Propagação de `X-Webhook-Token` nos webhooks de saída
+
+- **Cláusula Pétrea:** Não
+- **Vigência:** Ativa (Criada no Ciclo 02)
+- **Diretriz:** QUANDO enviar webhooks de progresso, resultado, erro, falha e varredura de órfãos, O SISTEMA DEVE ler `ALOCACAO_SOLVER_API_TOKEN` a cada chamada e enviar o cabeçalho `X-Webhook-Token` com o mesmo valor configurado, mantendo os tempos limite de dez segundos para resultado e erro e de três segundos para progresso, o isolamento de falha e a persistência em Redis antes da notificação; quando o token estiver ausente, O SISTEMA NÃO DEVE enviar o cabeçalho e DEVE registrar aviso sem o segredo.
+- **Justificativa:** Garantir a aceitação dos webhooks pelo Laravel e preservar tempo limite, isolamento de falha e persistência prévia em Redis.
+- **Vedações:** Não registrar o valor do token em logs; não remover a persistência em Redis antes da notificação; não suprimir o isolamento de falha; não alterar os tempos limite.
+- **DOS de origem:** `DOS-002`
+- **Arquivos/componentes afetados:** `app/worker/processor.py`, `app/solver/callbacks.py`, `app/worker/tasks.py`, `app/worker/sweeper.py`, `tests/test_worker_webhook.py`, `tests/test_solver_callbacks.py`
+
+### DTC-017 — Cobertura automatizada de autenticação, webhooks, varredor, contrato `1.1.0` e gates de verificação
+
+- **Cláusula Pétrea:** Não
+- **Vigência:** Ativa (Criada no Ciclo 02)
+- **Diretriz:** QUANDO verificar a conformidade do serviço, O SISTEMA DEVE manter a suíte rápida com simuladores em memória e adicionar fluxo de integração real com Redis e RQ em subconjunto crítico, criar testes de `401` e fail-closed, de propagação do cabeçalho nos webhooks, de varredor, sinal de vida, `on_job_failure`, estado desconhecido por tempo esgotado sem solução e contrato `1.1.0`, tornar o progresso injetável e determinístico e aplicar verificações estáticas com `ruff format --check`, tipagem e `poetry check --lock`.
+- **Justificativa:** Tornar verificáveis os critérios de aceite da diretriz sem depender exclusivamente de ambiente de produção.
+- **Vedações:** Não manter lacunas de cobertura para autenticação, webhooks, varredor, sinal de vida, falha de fila, tempo esgotado sem solução e contrato `1.1.0`; não depender exclusivamente de ambiente de produção.
+- **DOS de origem:** `DOS-006`
+- **Arquivos/componentes afetados:** `tests/`, `.github/workflows/ci.yml`, `docker-compose.test.yml`
+
+### DTC-018 — Configuração centralizada, inventário de variáveis e validação no boot
+
+- **Cláusula Pétrea:** Não
+- **Vigência:** Ativa (Criada no Ciclo 02)
+- **Diretriz:** QUANDO iniciar a API, o worker ou o varredor e ao ler configuração em tempo de chamada, O SISTEMA DEVE centralizar a leitura de configuração, validar as variáveis obrigatórias e a conexão com o Redis no boot com mensagens sem segredo, manter `GET /health` público e incluir `ALOCACAO_SOLVER_API_TOKEN` vazio e `SWEEP_INTERVAL_SECONDS` no `.env.example` e nos inventários.
+- **Justificativa:** Eliminar a leitura dispersa de configuração e detectar erro de configuração no início da operação.
+- **Vedações:** Não registrar segredo em mensagens; não tornar `GET /health` dependente de autenticação; não omitir variáveis do inventário; não versionar valor de token.
+- **DOS de origem:** `DOS-017`
+- **Arquivos/componentes afetados:** `app/api/dependencies.py`, `app/worker/tasks.py`, `app/worker/sweeper.py`, `.env.example`, `README.md`, `docs/INFRA_AND_WORKER.md`, `docs/API_CONTRACT.md`
+
+## 4. Casos de Teste Normativos Obrigatórios (`CTN-001` a `CTN-012`)
 
 ### CTN-001 — Verificação documental dos estados de alocação, divisão de turmas e campos ignorados
 
@@ -304,14 +381,54 @@
 - **Então:** A documentação deve retratar fielmente os pacotes e o mapa de estado compartilhado, listar todas as variáveis de ambiente lidas pelo código com seus valores padrão reais, descrever o procedimento real de implantação e reversão, detalhar o papel offline do script de calibração e registrar o estado exato da suíte de testes e dos pacotes transitivos sem que nenhum arquivo de código tenha sido alterado.
 - **DOS de origem:** `DOS-005`, `DOS-006`, `DOS-013`, `DOS-014`, `DOS-015`, `DOS-016`, `DOS-028`, `DOS-029`
 
-## 5. Riscos Residuais
+### CTN-009 — Verificação automatizada de autenticação e fail-closed nas rotas operacionais
+
+- **Cláusula Pétrea:** Não
+- **Vigência:** Ativa (Criada no Ciclo 02)
+- **Vinculação:** `RGN-011`, `DTC-017`
+- **Dado:** Instância da API com `ALOCACAO_SOLVER_API_TOKEN` configurada e, em cenário separado, variável ausente.
+- **Quando:** Submeter requisições a `/api/v1/solve`, `/api/v1/jobs/{job_id}/stop` e `/api/v1/jobs/{job_id}/result` com cabeçalho `X-Webhook-Token` ausente, inválido e válido, e acessar `/health` sem token.
+- **Então:** Cabeçalho ausente ou inválido responde `401` sem enfileirar trabalho, gravar sinal de parada ou retornar resultado; cabeçalho válido é aceito; `/health` responde `200` com `{"status":"ok"}` sem token; configuração ausente recusa a operação em modo fail-closed.
+- **DOS de origem:** `DOS-001`, `DOS-006`
+
+### CTN-010 — Verificação automatizada do contrato `1.1.0`, campos opcionais e semântica de estados terminais
+
+- **Cláusula Pétrea:** Não
+- **Vigência:** Ativa (Criada no Ciclo 02)
+- **Vinculação:** `RGN-012`, `RGN-013`, `DTC-017`
+- **Dado:** Payload Laravel no contrato `1.1.0` com os campos opcionais declarados e payload legado `1.0.0`, ambos sem `priority_weight`; resultados de ciclo de vida nos estados `optimal`, `feasible`, `stopped`, `infeasible` e `error`.
+- **Quando:** Validar schemas, executar fluxos de ciclo de vida e consultar a rota de resgate.
+- **Então:** Payloads `1.0.0` e `1.1.0` são aceitos com os campos opcionais declarados e sem exigência de `priority_weight`; `stopped` preserva `status="stopped"` com solução parcial e listas parciais; `infeasible` retorna listas vazias; falhas retornam `SolveErrorResponse` com `status="error"`, `message` e `trace`; a rota de resgate mantém `200`, `404` e `425` com `Retry-After`.
+- **DOS de origem:** `DOS-007`, `DOS-009`, `DOS-006`
+
+### CTN-011 — Verificação automatizada de propagação do token nos webhooks de saída
+
+- **Cláusula Pétrea:** Não
+- **Vigência:** Ativa (Criada no Ciclo 02)
+- **Vinculação:** `DTC-016`, `DTC-017`
+- **Dado:** Chamadas de webhook de progresso, resultado, erro, falha e varredura de órfãos com `ALOCACAO_SOLVER_API_TOKEN` configurada e, em cenário separado, variável ausente.
+- **Quando:** Executar os fluxos de webhook e verificar o cabeçalho enviado, a persistência em Redis e o tratamento de falha de rede ou HTTP.
+- **Então:** O cabeçalho `X-Webhook-Token` é enviado com valor igual ao configurado; a ausência do token não envia cabeçalho e registra aviso sem o segredo; a persistência em Redis ocorre antes da notificação; falhas de rede ou HTTP permanecem isoladas e o valor do token não é registrado em logs.
+- **DOS de origem:** `DOS-002`, `DOS-006`
+
+### CTN-012 — Verificação de configuração, documentação, suíte de testes e gates de qualidade
+
+- **Cláusula Pétrea:** Não
+- **Vigência:** Ativa (Criada no Ciclo 02)
+- **Vinculação:** `RGN-014`, `DTC-017`, `DTC-018`
+- **Dado:** Repositório com configuração, documentação e suíte de testes no `HEAD` auditado, e ambiente com variáveis obrigatórias presentes e ausentes.
+- **Quando:** Executar a suíte via `docker compose -f docker-compose.test.yml run --rm -T --build test`, `poetry run ruff check .`, `ruff format --check`, verificação de tipagem e `poetry check --lock`, validar o boot e revisar a documentação.
+- **Então:** A suíte passa sem regressões; as verificações estáticas permanecem limpas; a API, o worker e o varredor validam a configuração e a conexão com o Redis no boot sem expor segredo; a documentação e o `.env.example` refletem o contrato real com `ALOCACAO_SOLVER_API_TOKEN` vazio e `SWEEP_INTERVAL_SECONDS`, sem contradizer a diretriz.
+- **DOS de origem:** `DOS-017`, `DOS-030`, `DOS-006`
+
+## 5. Riscos Residuais Ativos (`RRS-001` a `RRS-005`)
 
 ### RRS-001 — Aceitação da ausência de autenticação nativa mitigada por isolamento de rede
 
 - **Cláusula Pétrea:** Não
-- **Vigência:** Ativa (Criada no Ciclo 01)
-- **Enunciado:** QUANDO o serviço operar no ciclo atual sem autenticação de rotas, sem verificação de posse de trabalho, sem filtro interno de destinos de notificação e com containers e memória compartilhada em configuração padrão, O SISTEMA DEVE ter esse risco residual formalmente aceito sob a condição obrigatória de operação exclusiva em rede privada isolada por firewall.
-- **DOS de origem:** `DOS-003`, `DOS-008`, `DOS-017`, `DOS-018`
+- **Vigência:** Ativa (Alterada no Ciclo 02 — substitui a redação do Ciclo 01)
+- **Enunciado:** QUANDO o serviço operar com autenticação por token compartilhado `X-Webhook-Token` sem verificação de posse de trabalho por chamador e sem filtro interno de destinos de notificação e com containers e memória compartilhada em configuração padrão, O SISTEMA DEVE ter esse risco residual formalmente aceito sob a condição obrigatória de operação exclusiva em rede privada isolada por firewall, mantida como defesa adicional e não como substituto do token.
+- **DOS de origem:** `DOS-001`, `DOS-002`, `DOS-003`, `DOS-008`, `DOS-017`, `DOS-018`
 
 ### RRS-002 — Aceitação de entrega em tentativa única e expiração volátil mitigadas pela rota de resgate
 
