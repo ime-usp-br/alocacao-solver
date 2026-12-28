@@ -112,7 +112,7 @@ Para aprofundar no funcionamento interno, consulte a pasta `docs/`:
    cd alocacao-solver
    ```
 
-2. Crie o arquivo de configuração:
+2. (Opcional) Crie um `.env` local apenas para sobrescrever os padrões (por exemplo, `ALOCACAO_SOLVER_API_TOKEN`). O compose não usa `env_file`: o `.env` é lido pelo Docker Compose somente para interpolar as variáveis `${VAR}`:
    ```bash
    cp .env.example .env
    ```
@@ -129,18 +129,27 @@ Para aprofundar no funcionamento interno, consulte a pasta `docs/`:
 
 O compose de produção difere do de desenvolvimento: imagem sem *bind mount* (código copiado no build), `restart: unless-stopped`, volume persistente para o Redis, limite de memória no *worker* e um serviço extra **`sweeper`**.
 
-1. Clone, configure e suba apontando o arquivo de produção:
+#### Deploy no Portainer (recomendado)
+
+O `docker-compose.prod.yml` não usa `env_file` e **não exige um arquivo `.env`** no repositório ou no servidor. As variáveis são declaradas inline no compose com `${VAR:-padrão}` e vêm do campo de variáveis da stack no Portainer.
+
+1. No Portainer, crie uma stack **Repository** apontando para este repositório e use o compose path `docker-compose.prod.yml`.
+2. No campo de variáveis da stack, cole o conteúdo de `.env.example` e substitua os valores do ambiente (principalmente `ALOCACAO_SOLVER_API_TOKEN`). Não envie arquivo `.env`.
+3. Implante a stack e confira os quatro serviços (`redis`, `api`, `worker`, `sweeper`).
+
+#### Deploy manual via CLI (alternativa)
+
+1. Clone e suba apontando o arquivo de produção (as variáveis podem vir do shell ou de um `.env` local opcional):
    ```bash
    git clone https://github.com/ime-usp-br/alocacao-solver.git
    cd alocacao-solver
-   cp .env.example .env
    docker compose -f docker-compose.prod.yml up -d --build
    ```
 
 2. A API fica exposta na porta definida por `API_HOST_PORT` (padrão `8015`). Acesse o Swagger em:
    - **http://<host>:${API_HOST_PORT}/docs**
 
-3. **Tuning de memória (importante):** O CP-SAT pode consumir muita RAM na busca e ser morto pelo *OOM killer* do kernel (`Work-horse terminated unexpectedly`). Ajuste no `.env` os limites abaixo — `CP_SAT_MAX_MEMORY_MB` deve ser **menor** que `WORKER_MEM_LIMIT`:
+3. **Tuning de memória (importante):** O CP-SAT pode consumir muita RAM na busca e ser morto pelo *OOM killer* do kernel (`Work-horse terminated unexpectedly`). Ajuste nas variáveis da stack no Portainer (ou no `.env` local, no uso via CLI) os limites abaixo — `CP_SAT_MAX_MEMORY_MB` deve ser **menor** que `WORKER_MEM_LIMIT`:
    ```env
    CP_SAT_NUM_SEARCH_WORKERS=4   # workers paralelos (cada um clona o modelo)
    CP_SAT_MAX_MEMORY_MB=3500     # teto de RAM do CP-SAT (MB) → retorna FEASIBLE
@@ -171,13 +180,14 @@ Todas as variáveis lidas pelo código e pelos arquivos de composição:
 | `WORKER_MEMSWAP_LIMIT` | `docker-compose.prod.yml` | — | `4g` |
 
 O código assume `redis://localhost:6379/0` quando `REDIS_URL` está ausente,
-enquanto o `.env.example` fornece `redis://redis:6379` (nome do serviço no
-compose). Em containers, o valor do `.env` é obrigatório; essa divergência é
-premissa de operação documentada e não deve ser alterada sem revisão coordenada.
+enquanto o compose e o `.env.example` fornecem `redis://redis:6379` (nome do
+serviço no compose). Em containers o valor vem do compose/Portainer, sem
+necessidade de arquivo `.env`; essa divergência é premissa de operação
+documentada e não deve ser alterada sem revisão coordenada.
 `ALOCACAO_SOLVER_API_TOKEN` não possui valor secreto versionado: o
-`.env.example` traz a variável vazia e o segredo deve ser definido apenas no
-ambiente de produção. Detalhes e valores de referência em
-`docs/INFRA_AND_WORKER.md`.
+`.env.example` traz a variável vazia e o segredo deve ser definido apenas nas
+variáveis da stack no Portainer (ou no `.env` local, opcional). Detalhes e
+valores de referência em `docs/INFRA_AND_WORKER.md`.
 
 **Contrato vigente `1.1.0`:** o schema aceita payloads `1.0.0` e `1.1.0`, com
 campos opcionais `meta.generated_at`, `meta.builder_class`, `groups[].nomdis`,
@@ -192,20 +202,22 @@ Laravel. Detalhes em `docs/API_CONTRACT.md`.
 
 ### Implantação e Reversão Manual
 
-A implantação em produção é manual: no servidor, atualize o código versionado e
-reconstrua os containers a partir do compose produtivo.
+A implantação em produção é feita pela stack do Portainer a partir do
+repositório (`docker-compose.prod.yml`), com as variáveis no campo da stack
+(contrato em `.env.example`), sem `.env` no servidor. No uso via CLI, atualize o
+código versionado e reconstrua os containers a partir do compose produtivo.
 
 ```bash
 git checkout <tag-ou-commit>
-cp .env.example .env            # na primeira implantação
 docker compose -f docker-compose.prod.yml up -d --build
 ```
 
 A reversão é manual, por controle de versão: retorne ao commit/tag anterior e
-reconstrua os containers. O volume `redis_data` é preservado e não há migração
-de banco (serviço stateless). Mudanças na autenticação `X-Webhook-Token` seguem
-a ordem de implantação e as regras de rollback dependentes do estado do Laravel
-descritas em `docs/INFRA_AND_WORKER.md`.
+reconstrua os containers (ou reimplante a stack no Portainer na versão anterior).
+O volume `redis_data` é preservado e não há migração de banco (serviço
+stateless). Mudanças na autenticação `X-Webhook-Token` seguem a ordem de
+implantação e as regras de rollback dependentes do estado do Laravel descritas
+em `docs/INFRA_AND_WORKER.md`.
 
 ```bash
 git checkout <commit-ou-tag-anterior>

@@ -45,21 +45,24 @@ composição, com os valores padrão reais:
 
 | Variável | Lida em | Padrão no código | Padrão no compose / `.env.example` |
 |---|---|---|---|
-| `REDIS_URL` | `app/api/dependencies.py:get_redis_url` (via `get_redis_connection` e `validate_runtime_config`), `app/worker/tasks.py` e `app/worker/sweeper.py` | `redis://localhost:6379/0` | `.env.example`: `redis://redis:6379` (nome do serviço no compose) |
-| `ALOCACAO_SOLVER_API_TOKEN` | `app/api/dependencies.py:get_solver_api_token` (consumida por `require_api_token` nas rotas operacionais), `app/worker/processor.py:_send_webhook` e `app/solver/callbacks.py:_send_progress_webhook` | ausente (`None`; rotas operacionais em fail-closed e webhooks sem cabeçalho com aviso) | `.env.example`: vazio (`ALOCACAO_SOLVER_API_TOKEN=`); nunca versionar valor secreto |
-| `SWEEP_INTERVAL_SECONDS` | `app/api/dependencies.py:get_sweep_interval_seconds` (consumida por `app/worker/sweeper.py:main`) | `30` (segundos) | `docker-compose.prod.yml:64` (`${SWEEP_INTERVAL_SECONDS:-30}`) e `.env.example`: `30` |
-| `CP_SAT_NUM_SEARCH_WORKERS` | `app/solver/engine.py` | `4` | `docker-compose.prod.yml:48` e `.env.example`: `4` |
-| `CP_SAT_MAX_MEMORY_MB` | `app/solver/engine.py` | ausente (sem teto quando não definido) | `docker-compose.prod.yml:49` e `.env.example`: `3500` |
-| `API_HOST_PORT` | Somente `docker-compose.prod.yml:21` (não lida pelo Python) | — | `docker-compose.prod.yml:21` (`${API_HOST_PORT:-8015}`) e `.env.example`: `8015` |
-| `WORKER_MEM_LIMIT` | Somente `docker-compose.prod.yml:45` (não lida pelo Python) | — | `docker-compose.prod.yml:45` e `.env.example`: `4g` |
-| `WORKER_MEMSWAP_LIMIT` | Somente `docker-compose.prod.yml:46` (não lida pelo Python) | — | `docker-compose.prod.yml:46` e `.env.example`: `4g` |
+| `REDIS_URL` | `app/api/dependencies.py:get_redis_url` (via `get_redis_connection` e `validate_runtime_config`), `app/worker/tasks.py` e `app/worker/sweeper.py` | `redis://localhost:6379/0` | compose (`x-app-environment`) e `.env.example`: `redis://redis:6379` (nome do serviço no compose) |
+| `ALOCACAO_SOLVER_API_TOKEN` | `app/api/dependencies.py:get_solver_api_token` (consumida por `require_api_token` nas rotas operacionais), `app/worker/processor.py:_send_webhook` e `app/solver/callbacks.py:_send_progress_webhook` | ausente (`None`; rotas operacionais em fail-closed e webhooks sem cabeçalho com aviso) | compose (`x-app-environment`) e `.env.example`: vazio (`ALOCACAO_SOLVER_API_TOKEN=`); nunca versionar valor secreto |
+| `SWEEP_INTERVAL_SECONDS` | `app/api/dependencies.py:get_sweep_interval_seconds` (consumida por `app/worker/sweeper.py:main`) | `30` (segundos) | `docker-compose.prod.yml:9` (`${SWEEP_INTERVAL_SECONDS:-30}`) e `.env.example`: `30` |
+| `CP_SAT_NUM_SEARCH_WORKERS` | `app/solver/engine.py` | `4` | `docker-compose.prod.yml:10` e `.env.example`: `4` |
+| `CP_SAT_MAX_MEMORY_MB` | `app/solver/engine.py` | ausente (sem teto quando não definido) | `docker-compose.prod.yml:11` e `.env.example`: `3500` |
+| `API_HOST_PORT` | Somente `docker-compose.prod.yml:33` (não lida pelo Python) | — | `docker-compose.prod.yml:33` (`${API_HOST_PORT:-8015}`) e `.env.example`: `8015` |
+| `WORKER_MEM_LIMIT` | Somente `docker-compose.prod.yml:57` (não lida pelo Python) | — | `docker-compose.prod.yml:57` e `.env.example`: `4g` |
+| `WORKER_MEMSWAP_LIMIT` | Somente `docker-compose.prod.yml:58` (não lida pelo Python) | — | `docker-compose.prod.yml:58` e `.env.example`: `4g` |
 
 - **Diferença de `REDIS_URL` (premissa de operação):** o código assume
-  `redis://localhost:6379/0` quando a variável não está definida, enquanto
-  `.env.example` fornece `redis://redis:6379` para o ambiente de containers. Em
-  containers o valor do `.env` é obrigatório, pois `localhost` apontaria para o
-  próprio container; a divergência é premissa de operação documentada e não
-  deve ser alterada sem revisão coordenada.
+  `redis://localhost:6379/0` quando a variável não está definida, enquanto o
+  compose (`x-app-environment`) e o `.env.example` fornecem
+  `redis://redis:6379` para o ambiente de containers. Os composes não usam
+  `env_file`; em deploy as variáveis vêm do campo de variáveis da stack no
+  Portainer (e localmente do shell ou de um `.env` opcional usado apenas para
+  interpolação), pois `localhost` apontaria para o próprio container. A
+  divergência é premissa de operação documentada e não deve ser alterada sem
+  revisão coordenada.
 - **`ALOCACAO_SOLVER_API_TOKEN`:** é lida dinamicamente a cada chamada por
   `get_solver_api_token`. Sem valor configurado, `POST /api/v1/solve`,
   `POST /api/v1/jobs/{job_id}/stop` e `GET /api/v1/jobs/{job_id}/result`
@@ -250,9 +253,9 @@ retentativas:
 - **Valor padrão divergente (premissa de operação):**
   `app/api/dependencies.py:get_redis_url`, `app/worker/tasks.py` e
   `app/worker/sweeper.py` usam `REDIS_URL` com default
-  `redis://localhost:6379/0`, enquanto `.env.example` define
-  `redis://redis:6379` (nome do serviço no compose). Em containers, o valor do
-  `.env` é obrigatório.
+  `redis://localhost:6379/0`, enquanto o compose (`x-app-environment`) e o
+  `.env.example` definem `redis://redis:6379` (nome do serviço no compose). Em
+  containers o valor vem do compose/Portainer, sem necessidade de `.env`.
 - **Persistência:** o Redis usa a imagem própria `redis:7-alpine` (não
   construída pelo `Dockerfile`) e o volume nomeado `redis_data`, sem política
   explícita de teto de memória; a persistência é a padrão da imagem.
@@ -463,13 +466,13 @@ stateless; `poetry.lock` é a única fonte de versões).
    ```bash
    git fetch --tags && git checkout <tag-ou-commit>
    ```
-2. Garanta o arquivo de variáveis local (`.env`) com `REDIS_URL`,
-   `ALOCACAO_SOLVER_API_TOKEN` (vazio no `.env.example`; defina o segredo apenas
-   no servidor), `SWEEP_INTERVAL_SECONDS`, `API_HOST_PORT` e o envelope de memória
-   (Seção 1.1). Na primeira implantação:
-   ```bash
-   cp .env.example .env
-   ```
+2. Configure as variáveis no campo de variáveis da stack no Portainer (ou no
+   ambiente, no uso via CLI): `REDIS_URL`, `ALOCACAO_SOLVER_API_TOKEN` (vazio no
+   `.env.example`; defina o segredo apenas no Portainer/servidor),
+   `SWEEP_INTERVAL_SECONDS`, `API_HOST_PORT` e o envelope de memória (Seção 1.1).
+   O compose não usa `env_file` e não exige arquivo `.env`; para uso manual via
+   CLI, um `.env` local é opcional e serve apenas para interpolação das
+   variáveis `${VAR}`.
 3. Reconstrua e suba os containers a partir do compose produtivo: `api`,
    `worker` e `sweeper` são construídos a partir do `Dockerfile` de **estágio
    único**; o `redis` usa a imagem própria `redis:7-alpine` e **não é

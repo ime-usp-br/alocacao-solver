@@ -1,3 +1,15 @@
+# Stack de producao para deploy via Portainer (Stack > Repository).
+# As variaveis vem do campo de variaveis da stack no Portainer (contrato em
+# .env.example); nao e necessario arquivo .env no servidor/repositorio.
+# O .env local, quando existir, serve apenas para interpolacao em uso via CLI.
+
+x-app-environment: &app-environment
+  REDIS_URL: ${REDIS_URL:-redis://redis:6379}
+  ALOCACAO_SOLVER_API_TOKEN: ${ALOCACAO_SOLVER_API_TOKEN:-}
+  SWEEP_INTERVAL_SECONDS: ${SWEEP_INTERVAL_SECONDS:-30}
+  CP_SAT_NUM_SEARCH_WORKERS: ${CP_SAT_NUM_SEARCH_WORKERS:-4}
+  CP_SAT_MAX_MEMORY_MB: ${CP_SAT_MAX_MEMORY_MB:-3500}
+
 services:
   redis:
     image: redis:7-alpine
@@ -19,8 +31,8 @@ services:
     restart: unless-stopped
     ports:
       - "${API_HOST_PORT:-8015}:8000"
-    env_file:
-      - .env
+    environment:
+      <<: *app-environment
     depends_on:
       redis:
         condition: service_healthy
@@ -31,8 +43,8 @@ services:
       dockerfile: Dockerfile
     container_name: alocacao-worker
     restart: unless-stopped
-    env_file:
-      - .env
+    environment:
+      <<: *app-environment
     depends_on:
       redis:
         condition: service_healthy
@@ -44,9 +56,6 @@ services:
     # controlada e o restart policy recria o worker.
     mem_limit: ${WORKER_MEM_LIMIT:-4g}
     memswap_limit: ${WORKER_MEMSWAP_LIMIT:-4g}
-    environment:
-      - CP_SAT_NUM_SEARCH_WORKERS=${CP_SAT_NUM_SEARCH_WORKERS:-4}
-      - CP_SAT_MAX_MEMORY_MB=${CP_SAT_MAX_MEMORY_MB:-3500}
 
   sweeper:
     build:
@@ -54,14 +63,12 @@ services:
       dockerfile: Dockerfile
     container_name: alocacao-sweeper
     restart: unless-stopped
-    env_file:
-      - .env
+    environment:
+      <<: *app-environment
     depends_on:
       redis:
         condition: service_healthy
     command: ["python", "-m", "app.worker.sweeper"]
-    environment:
-      - SWEEP_INTERVAL_SECONDS=${SWEEP_INTERVAL_SECONDS:-30}
 
 volumes:
   redis_data:
