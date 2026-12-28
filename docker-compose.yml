@@ -1,8 +1,9 @@
-# Compose de desenvolvimento local. Nao usa env_file: as variaveis abaixo tem
-# defaults e podem ser sobrescritas pelo shell ou por um .env local opcional
-# (o Docker Compose le o .env apenas para interpolar ${VAR}).
-# Em deploy, as variaveis vem do campo de variaveis da stack no Portainer
-# (contrato em .env.example).
+# Stack unica do alocacao-solver para dev, homologacao e producao.
+# Diferencas entre ambientes ficam somente nas variaveis configuradas no
+# Portainer (contrato em .env.example). Nao ha env_file: nao e necessario
+# arquivo .env no servidor/repositorio; o .env local, quando existir, serve
+# apenas para interpolacao em uso via CLI.
+# A API entra tambem na rede externa web para ser alcancada pelo Laravel.
 
 x-app-environment: &app-environment
   REDIS_URL: ${REDIS_URL:-redis://redis:6379}
@@ -14,6 +15,10 @@ x-app-environment: &app-environment
 services:
   redis:
     image: redis:7-alpine
+    container_name: alocacao-redis
+    restart: unless-stopped
+    volumes:
+      - redis_data:/data
     healthcheck:
       test: ["CMD", "redis-cli", "ping"]
       interval: 5s
@@ -24,26 +29,59 @@ services:
     build:
       context: .
       dockerfile: Dockerfile
+    container_name: alocacao-api
+    restart: unless-stopped
     ports:
-      - "8001:8000"
+      - "${API_HOST_PORT:-8015}:8000"
     environment:
       <<: *app-environment
-    volumes:
-      - .:/app
     depends_on:
       redis:
         condition: service_healthy
-    command: ["uvicorn", "app.api.routes:app", "--host", "0.0.0.0", "--port", "8000", "--reload"]
+    networks:
+      default: {}
+      web:
+        aliases:
+          - solver-api
+          - solver-api-1
 
   worker:
     build:
       context: .
       dockerfile: Dockerfile
+    container_name: alocacao-worker
+    restart: unless-stopped
     environment:
       <<: *app-environment
-    volumes:
-      - .:/app
     depends_on:
       redis:
         condition: service_healthy
     command: ["rq", "worker"]
+    # Limite de memória do work-horse: o CP-SAT pode crescer muito na busca.
+    # Sem limite, o OOM killer do kernel mata o processo (SIGKILL) e o RQ
+    # reporta "Work-horse terminated unexpectedly; waitpid returned None".
+    # O mem_limit inferior ao do host faz o container morrer de forma
+    # controlada e o restart policy recria o worker.
+    mem_limit: ${WORKER_MEM_LIMIT:-4g}
+    memswap_limit: ${WORKER_MEMSWAP_LIMIT:-4g}
+
+  sweeper:
+    build:
+      context: .
+      dockerfile: Dockerfile
+    container_name: alocacao-sweeper
+    restart: unless-stopped
+    environment:
+      <<: *app-environment
+    depends_on:
+      redis:
+        condition: service_healthy
+    command: ["python", "-m", "app.worker.sweeper"]
+
+volumes:
+  redis_data:
+
+networks:
+  web:
+    external: true
+    name: ${WEB_NETWORK:-web}

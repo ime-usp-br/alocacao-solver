@@ -70,7 +70,8 @@ alocacao-solver/
 ├── tests/                   # Suíte de testes automatizados (pytest)
 ├── pyproject.toml           # Configuração de dependências (Poetry)
 ├── Dockerfile               # Build do container Python
-└── docker-compose.yml       # Orquestração local (API + Worker + Redis)
+├── docker-compose.yml       # Stack principal (Portainer: Redis + API + Worker + Sweeper)
+└── docker-compose.dev.yml   # Desenvolvimento local com bind mount e hot reload
 ```
 
 **Acoplamento entre rotas e tarefas:** `app/api/routes.py` importa `process_job` e `on_job_failure` de `app/worker/tasks.py` para enfileirar e registrar o callback de falha; a execução matemática ocorre em `app/solver/engine.py:run_solver`. No sentido inverso, `app/worker/tasks.py`, `app/worker/processor.py` e `app/worker/sweeper.py` importam os contratos de `app/api/schemas.py` (`SolveRequest`, `SolveResponse`, `SolveErrorResponse`). O módulo de esquemas é, portanto, o contrato compartilhado que acopla as duas camadas, sem inverter a direção da dependência matemática. O script `scripts/optuna_calibrate.py` também reutiliza esses esquemas e o motor real, mas apenas em execução offline e fora da imagem de produção.
@@ -117,33 +118,34 @@ Para aprofundar no funcionamento interno, consulte a pasta `docs/`:
    cp .env.example .env
    ```
 
-3. Suba a infraestrutura completa (FastAPI, Worker RQ e Redis). O *bind mount* reflete o código nos containers; a API usa `--reload` do Uvicorn, mas o worker RQ (`rq worker`) não possui *hot reload* e precisa ser reiniciado após alterações no código:
+3. Suba a infraestrutura completa (FastAPI, Worker RQ e Redis) com o compose de desenvolvimento. O *bind mount* reflete o código nos containers; a API usa `--reload` do Uvicorn, mas o worker RQ (`rq worker`) não possui *hot reload* e precisa ser reiniciado após alterações no código:
    ```bash
-   docker compose up -d --build
+   docker compose -f docker-compose.dev.yml up -d --build
    ```
 
 4. Acesse a documentação interativa Swagger (OpenAPI) gerada automaticamente pelo FastAPI:
    - **http://localhost:8001/docs**
 
-### Via Docker — Produção (`docker-compose.prod.yml`)
+### Via Docker — Produção (`docker-compose.yml`)
 
-O compose de produção difere do de desenvolvimento: imagem sem *bind mount* (código copiado no build), `restart: unless-stopped`, volume persistente para o Redis, limite de memória no *worker* e um serviço extra **`sweeper`**.
+O `docker-compose.yml` é a **stack única** de dev, homologação e produção (usada pelo Portainer): imagem sem *bind mount* (código copiado no build), `restart: unless-stopped`, volume persistente para o Redis, limite de memória no *worker* e serviço extra **`sweeper`**. As diferenças entre ambientes ficam somente nas variáveis.
 
 #### Deploy no Portainer (recomendado)
 
-O `docker-compose.prod.yml` não usa `env_file` e **não exige um arquivo `.env`** no repositório ou no servidor. As variáveis são declaradas inline no compose com `${VAR:-padrão}` e vêm do campo de variáveis da stack no Portainer.
+O `docker-compose.yml` não usa `env_file` e **não exige um arquivo `.env`** no repositório ou no servidor. As variáveis são declaradas inline no compose com `${VAR:-padrão}` e vêm do campo de variáveis da stack no Portainer.
 
-1. No Portainer, crie uma stack **Repository** apontando para este repositório e use o compose path `docker-compose.prod.yml`.
+1. No Portainer, crie uma stack **Repository** apontando para este repositório e use o compose path `docker-compose.yml` (padrão).
 2. No campo de variáveis da stack, cole o conteúdo de `.env.example` e substitua os valores do ambiente (principalmente `ALOCACAO_SOLVER_API_TOKEN`). Não envie arquivo `.env`.
 3. Implante a stack e confira os quatro serviços (`redis`, `api`, `worker`, `sweeper`).
+4. A API entra também na rede externa `web` com os aliases `solver-api` e `solver-api-1`; no Laravel (`alocacao`), configure `ALOCACAO_SOLVER_URL=http://solver-api:8000` (ou use `http://<host>:${API_HOST_PORT}`).
 
 #### Deploy manual via CLI (alternativa)
 
-1. Clone e suba apontando o arquivo de produção (as variáveis podem vir do shell ou de um `.env` local opcional):
+1. Clone e suba apontando o compose principal (as variáveis podem vir do shell ou de um `.env` local opcional):
    ```bash
    git clone https://github.com/ime-usp-br/alocacao-solver.git
    cd alocacao-solver
-   docker compose -f docker-compose.prod.yml up -d --build
+   docker compose up -d --build
    ```
 
 2. A API fica exposta na porta definida por `API_HOST_PORT` (padrão `8015`). Acesse o Swagger em:
@@ -159,7 +161,7 @@ O `docker-compose.prod.yml` não usa `env_file` e **não exige um arquivo `.env`
 
 4. Os serviços iniciados são quatro: `redis`, `api`, `worker` e `sweeper`. Monitore com:
    ```bash
-   docker compose -f docker-compose.prod.yml logs -f
+   docker compose logs -f
    ```
 
 > **Dica para Testes:** Para verificar o status `425 Too Early` (job ainda processando), envie um payload com muitos grupos/salas e `time_limit_seconds` alto (ex: 300), e imediatamente consulte `GET /api/v1/jobs/{job_id}/result`.
@@ -175,9 +177,9 @@ Todas as variáveis lidas pelo código e pelos arquivos de composição:
 | `SWEEP_INTERVAL_SECONDS` | `app/api/dependencies.py:get_sweep_interval_seconds` (usada por `app/worker/sweeper.py:main`) | `30` | `30` |
 | `CP_SAT_NUM_SEARCH_WORKERS` | `app/solver/engine.py` | `4` | `4` |
 | `CP_SAT_MAX_MEMORY_MB` | `app/solver/engine.py` | ausente (sem teto) | `3500` |
-| `API_HOST_PORT` | `docker-compose.prod.yml` | — | `8015` |
-| `WORKER_MEM_LIMIT` | `docker-compose.prod.yml` | — | `4g` |
-| `WORKER_MEMSWAP_LIMIT` | `docker-compose.prod.yml` | — | `4g` |
+| `API_HOST_PORT` | `docker-compose.yml` | — | `8015` |
+| `WORKER_MEM_LIMIT` | `docker-compose.yml` | — | `4g` |
+| `WORKER_MEMSWAP_LIMIT` | `docker-compose.yml` | — | `4g` |
 
 O código assume `redis://localhost:6379/0` quando `REDIS_URL` está ausente,
 enquanto o compose e o `.env.example` fornecem `redis://redis:6379` (nome do
@@ -203,13 +205,13 @@ Laravel. Detalhes em `docs/API_CONTRACT.md`.
 ### Implantação e Reversão Manual
 
 A implantação em produção é feita pela stack do Portainer a partir do
-repositório (`docker-compose.prod.yml`), com as variáveis no campo da stack
+repositório (`docker-compose.yml`), com as variáveis no campo da stack
 (contrato em `.env.example`), sem `.env` no servidor. No uso via CLI, atualize o
-código versionado e reconstrua os containers a partir do compose produtivo.
+código versionado e reconstrua os containers a partir do compose principal.
 
 ```bash
 git checkout <tag-ou-commit>
-docker compose -f docker-compose.prod.yml up -d --build
+docker compose up -d --build
 ```
 
 A reversão é manual, por controle de versão: retorne ao commit/tag anterior e
@@ -221,7 +223,7 @@ em `docs/INFRA_AND_WORKER.md`.
 
 ```bash
 git checkout <commit-ou-tag-anterior>
-docker compose -f docker-compose.prod.yml up -d --build
+docker compose up -d --build
 ```
 
 ### Ambiente de Desenvolvimento Local (Poetry)

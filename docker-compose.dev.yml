@@ -1,0 +1,60 @@
+# Compose de desenvolvimento local com bind mount e hot reload.
+# Nao e usado pelo Portainer: em deploy a stack usa docker-compose.yml.
+# Nao ha env_file: as variaveis tem defaults e podem ser sobrescritas pelo
+# shell ou por um .env local opcional (o Docker Compose le o .env apenas para
+# interpolar ${VAR}).
+
+x-app-environment: &app-environment
+  REDIS_URL: ${REDIS_URL:-redis://redis:6379}
+  ALOCACAO_SOLVER_API_TOKEN: ${ALOCACAO_SOLVER_API_TOKEN:-}
+  SWEEP_INTERVAL_SECONDS: ${SWEEP_INTERVAL_SECONDS:-30}
+  CP_SAT_NUM_SEARCH_WORKERS: ${CP_SAT_NUM_SEARCH_WORKERS:-4}
+  CP_SAT_MAX_MEMORY_MB: ${CP_SAT_MAX_MEMORY_MB:-3500}
+
+services:
+  redis:
+    image: redis:7-alpine
+    healthcheck:
+      test: ["CMD", "redis-cli", "ping"]
+      interval: 5s
+      timeout: 3s
+      retries: 5
+
+  api:
+    build:
+      context: .
+      dockerfile: Dockerfile
+    ports:
+      - "8001:8000"
+    environment:
+      <<: *app-environment
+    volumes:
+      - .:/app
+    depends_on:
+      redis:
+        condition: service_healthy
+    networks:
+      default: {}
+      web:
+        aliases:
+          - solver-api
+          - solver-api-1
+    command: ["uvicorn", "app.api.routes:app", "--host", "0.0.0.0", "--port", "8000", "--reload"]
+
+  worker:
+    build:
+      context: .
+      dockerfile: Dockerfile
+    environment:
+      <<: *app-environment
+    volumes:
+      - .:/app
+    depends_on:
+      redis:
+        condition: service_healthy
+    command: ["rq", "worker"]
+
+networks:
+  web:
+    external: true
+    name: ${WEB_NETWORK:-web}

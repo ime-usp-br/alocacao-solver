@@ -49,5 +49,4 @@ tmp/
 # Proprio Docker / Compose (nao pertencem a imagem)
 Dockerfile
 .dockerignore
-docker-compose.yml
-docker-compose.prod.yml
+docker-compose*.yml

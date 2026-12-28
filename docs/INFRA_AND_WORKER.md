@@ -21,7 +21,7 @@ auditado.
 - **Framework de API:** `fastapi` e `uvicorn`, com validação `pydantic` v2.
   A imagem sobe dois processos Uvicorn (`--workers 2`).
 - **Fila e Background Jobs:** `rq` (Redis Queue), executado por um **trabalhador
-  serial em instância única** (`docker-compose.prod.yml`, serviço `worker`,
+  serial em instância única** (`docker-compose.yml`, serviço `worker`,
   `command: ["rq", "worker"]`).
 - **Redis:** usa a imagem própria `redis:7-alpine`; **não é construído pelo
   `Dockerfile`**. O volume nomeado `redis_data` preserva os dados entre
@@ -32,11 +32,14 @@ auditado.
   valida `REDIS_URL` e a conexão com o Redis no boot da API (`app/api/routes.py:lifespan`),
   de `app/worker/tasks.py:process_job` e de `app/worker/sweeper.py:main`, sem
   registrar segredo; `GET /health` permanece público.
-- **Nomes fixos de containers (`docker-compose.prod.yml`):** `alocacao-redis`
+- **Nomes fixos de containers (`docker-compose.yml`):** `alocacao-redis`
   (serviço `redis`), `alocacao-api` (serviço `api`), `alocacao-worker` (serviço
   `worker`, serial) e `alocacao-sweeper` (serviço `sweeper`, processo varredor).
   Os quatro serviços usam `restart: unless-stopped`; somente o `api` publica
-  porta no host.
+  porta no host. O `api` também entra na rede externa `web` com os aliases
+  `solver-api` e `solver-api-1` para ser alcançado pelo Laravel. O
+  `docker-compose.dev.yml` é apenas para desenvolvimento local (bind mount e
+  reload) e não é usado pelo Portainer.
 
 ### 1.1 Inventário de Variáveis de Ambiente
 
@@ -47,12 +50,12 @@ composição, com os valores padrão reais:
 |---|---|---|---|
 | `REDIS_URL` | `app/api/dependencies.py:get_redis_url` (via `get_redis_connection` e `validate_runtime_config`), `app/worker/tasks.py` e `app/worker/sweeper.py` | `redis://localhost:6379/0` | compose (`x-app-environment`) e `.env.example`: `redis://redis:6379` (nome do serviço no compose) |
 | `ALOCACAO_SOLVER_API_TOKEN` | `app/api/dependencies.py:get_solver_api_token` (consumida por `require_api_token` nas rotas operacionais), `app/worker/processor.py:_send_webhook` e `app/solver/callbacks.py:_send_progress_webhook` | ausente (`None`; rotas operacionais em fail-closed e webhooks sem cabeçalho com aviso) | compose (`x-app-environment`) e `.env.example`: vazio (`ALOCACAO_SOLVER_API_TOKEN=`); nunca versionar valor secreto |
-| `SWEEP_INTERVAL_SECONDS` | `app/api/dependencies.py:get_sweep_interval_seconds` (consumida por `app/worker/sweeper.py:main`) | `30` (segundos) | `docker-compose.prod.yml:9` (`${SWEEP_INTERVAL_SECONDS:-30}`) e `.env.example`: `30` |
-| `CP_SAT_NUM_SEARCH_WORKERS` | `app/solver/engine.py` | `4` | `docker-compose.prod.yml:10` e `.env.example`: `4` |
-| `CP_SAT_MAX_MEMORY_MB` | `app/solver/engine.py` | ausente (sem teto quando não definido) | `docker-compose.prod.yml:11` e `.env.example`: `3500` |
-| `API_HOST_PORT` | Somente `docker-compose.prod.yml:33` (não lida pelo Python) | — | `docker-compose.prod.yml:33` (`${API_HOST_PORT:-8015}`) e `.env.example`: `8015` |
-| `WORKER_MEM_LIMIT` | Somente `docker-compose.prod.yml:57` (não lida pelo Python) | — | `docker-compose.prod.yml:57` e `.env.example`: `4g` |
-| `WORKER_MEMSWAP_LIMIT` | Somente `docker-compose.prod.yml:58` (não lida pelo Python) | — | `docker-compose.prod.yml:58` e `.env.example`: `4g` |
+| `SWEEP_INTERVAL_SECONDS` | `app/api/dependencies.py:get_sweep_interval_seconds` (consumida por `app/worker/sweeper.py:main`) | `30` (segundos) | `docker-compose.yml:11` (`${SWEEP_INTERVAL_SECONDS:-30}`) e `.env.example`: `30` |
+| `CP_SAT_NUM_SEARCH_WORKERS` | `app/solver/engine.py` | `4` | `docker-compose.yml:12` e `.env.example`: `4` |
+| `CP_SAT_MAX_MEMORY_MB` | `app/solver/engine.py` | ausente (sem teto quando não definido) | `docker-compose.yml:13` e `.env.example`: `3500` |
+| `API_HOST_PORT` | Somente `docker-compose.yml:35` (não lida pelo Python) | — | `docker-compose.yml:35` (`${API_HOST_PORT:-8015}`) e `.env.example`: `8015` |
+| `WORKER_MEM_LIMIT` | Somente `docker-compose.yml:65` (não lida pelo Python) | — | `docker-compose.yml:65` e `.env.example`: `4g` |
+| `WORKER_MEMSWAP_LIMIT` | Somente `docker-compose.yml:66` (não lida pelo Python) | — | `docker-compose.yml:66` e `.env.example`: `4g` |
 
 - **Diferença de `REDIS_URL` (premissa de operação):** o código assume
   `redis://localhost:6379/0` quando a variável não está definida, enquanto o
@@ -297,9 +300,9 @@ coletados pelo Docker. Não há arquivo de log próprio nem endpoint de telemetr
 Comandos de inspeção:
 
 ```bash
-docker compose -f docker-compose.prod.yml logs -f worker
-docker compose -f docker-compose.prod.yml logs -f sweeper
-docker compose -f docker-compose.prod.yml logs -f api
+docker compose logs -f worker
+docker compose logs -f sweeper
+docker compose logs -f api
 docker logs alocacao-worker --tail 200
 ```
 
@@ -478,9 +481,9 @@ stateless; `poetry.lock` é a única fonte de versões).
    único**; o `redis` usa a imagem própria `redis:7-alpine` e **não é
    reconstruído pelo `Dockerfile`**:
    ```bash
-   docker compose -f docker-compose.prod.yml up -d --build
+   docker compose up -d --build
    ```
-4. Valide: `docker compose -f docker-compose.prod.yml ps`, os logs dos quatro
+4. Valide: `docker compose ps`, os logs dos quatro
    serviços (Seção 10), a inicialização sem erro de `validate_runtime_config`
    (conexão com o Redis validada no boot) e a rota pública `GET /health`
    retornando `{"status":"ok"}`. A API fica exposta na porta do host definida por
@@ -493,7 +496,7 @@ retornando o código ao commit/tag anterior e reconstruindo os containers:
 
 ```bash
 git checkout <commit-ou-tag-anterior>
-docker compose -f docker-compose.prod.yml up -d --build
+docker compose up -d --build
 ```
 
 - **Volume persistente:** `redis_data` (Seção 8) é preservado entre reconstruções;
