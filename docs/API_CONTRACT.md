@@ -96,7 +96,7 @@ Este documento define os contratos HTTP e os schemas de dados para comunicação
     *   `groups[].nomdis`: nome da disciplina, texto opcional, default `None`.
     *   `groups[].codtur`: código da turma, texto opcional, default `None`.
     *   `groups[].historical_adjustment_applied`: booleano opcional, default `False`.
-    *   `groups[].historical_adjustment_metadata`: objeto JSON opcional (`dict[str, Any] | None`), default `None`.
+    *   `groups[].historical_adjustment_metadata`: metadados opcionais de ajuste histórico, aceitos como lista de objetos JSON ou objeto JSON (`list[dict[str, Any]] | dict[str, Any] | None`), default `None`; o produtor Laravel atual envia lista de objetos quando há ajuste.
 *   **Política explícita de campos extras:** `Meta`, `Config`, `Group` e `SolveRequest` declaram `model_config = ConfigDict(extra="ignore")`. Campos desconhecidos em qualquer nível são ignorados sem erro na validação.
 *   **`priority_weight`:** não faz parte de `Config`, não é declarado no schema nem exigido do chamador; caso seja enviado como campo extra em `config`, é ignorado pela política `extra="ignore"`.
 

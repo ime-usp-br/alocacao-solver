@@ -68,7 +68,7 @@ class Group(BaseModel):
     nomdis: str | None = None
     codtur: str | None = None
     historical_adjustment_applied: bool = False
-    historical_adjustment_metadata: dict[str, Any] | None = None
+    historical_adjustment_metadata: list[dict[str, Any]] | dict[str, Any] | None = None
 
 
 class SolveRequest(BaseModel):

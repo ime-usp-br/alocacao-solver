@@ -343,6 +343,35 @@ def test_solve_request_accepts_v1_1_0_with_optional_fields() -> None:
     }
 
 
+def test_solve_request_accepts_historical_adjustment_metadata_list() -> None:
+    payload = _base_request_payload("1.1.0")
+    group = payload["groups"][0]
+    group["historical_adjustment_applied"] = True
+    group["historical_adjustment_metadata"] = [
+        {
+            "class_id": 3092,
+            "coddis": "MAP2110",
+            "codtur": "2026144",
+            "estmtr": 35,
+            "adjusted_demand": 48,
+            "method": "average_plus_stddev",
+        }
+    ]
+
+    req = SolveRequest.model_validate(payload)
+    assert req.groups[0].historical_adjustment_applied is True
+    assert req.groups[0].historical_adjustment_metadata == [
+        {
+            "class_id": 3092,
+            "coddis": "MAP2110",
+            "codtur": "2026144",
+            "estmtr": 35,
+            "adjusted_demand": 48,
+            "method": "average_plus_stddev",
+        }
+    ]
+
+
 def test_solve_request_accepts_v1_1_0_without_optional_fields() -> None:
     req = SolveRequest.model_validate(_base_request_payload("1.1.0"))
     assert req.meta.version == "1.1.0"

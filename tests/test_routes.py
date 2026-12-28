@@ -391,6 +391,29 @@ def test_solve_accepts_contract_versions_and_ignores_extras(
     assert TEST_API_TOKEN not in response.text
 
 
+def test_solve_accepts_historical_adjustment_metadata_list(
+    fake_redis: fakeredis.FakeRedis,
+) -> None:
+    payload = _payload_v1_1_0_with_optional_fields()
+    payload["config"]["priority_weight"] = 7
+    payload["groups"][0]["historical_adjustment_metadata"] = [
+        {
+            "class_id": 3092,
+            "coddis": "MAP2110",
+            "codtur": "2026144",
+            "estmtr": 35,
+            "adjusted_demand": 48,
+            "method": "average_plus_stddev",
+        }
+    ]
+
+    response = client.post("/api/v1/solve", json=payload, headers=AUTH_HEADERS)
+
+    assert response.status_code == 202
+    assert response.json()["status"] == "queued"
+    assert Queue(connection=fake_redis).count == 1
+
+
 def test_authentication_reads_token_dynamically_between_requests(
     monkeypatch: pytest.MonkeyPatch,
     fake_redis: fakeredis.FakeRedis,
